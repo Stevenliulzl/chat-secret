@@ -20,14 +20,14 @@
   .assistant { align-self:flex-start; background:var(--card); border:1px solid var(--line); border-bottom-left-radius:4px; }
   .err { align-self:center; color:#b3261e; font-size:14px; text-align:center; }
   .hint { color:var(--muted); text-align:center; margin-top:30vh; }
-  form { display:flex; flex-direction:column; gap:8px; padding:10px 12px calc(46px + env(safe-area-inset-bottom)); border-top:1px solid var(--line); background:var(--bg); }
+  form { display:flex; flex-direction:column; gap:8px; padding:10px 12px calc(10px + env(safe-area-inset-bottom)); border-top:1px solid var(--line); background:var(--bg); }
   textarea { width:100%; resize:none; max-height:160px; padding:10px 12px; border:1px solid var(--line); border-radius:12px; font:inherit; background:#fff; }
   /* 输入框外壳：引用标签与输入框在同一个框里 */
-  .composerBox { display:flex; flex-direction:column; gap:6px; border:1px solid var(--line); border-radius:12px; background:#fff; padding:8px; }
+  .composerBox { flex:1; min-width:0; display:flex; flex-direction:column; gap:6px; border:1px solid var(--line); border-radius:12px; background:#fff; padding:8px; }
   .composerBox #input { border:0; padding:4px; background:transparent; border-radius:0; }
   .composerBox #quoteBar { padding:0; }
-  .inputRow { display:flex; align-items:center; gap:8px; position:relative; }
-  .inputRow #send { margin-left:auto; }
+  .inputRow { display:flex; align-items:flex-end; gap:8px; position:relative; }
+  .inputRow #send { margin-left:auto; align-self:flex-end; }
   form button { border:0; border-radius:12px; padding:9px 16px; background:var(--accent); color:#fff; font-size:15px; }
   form button:disabled { opacity:.5; }
   #attachBtn { background:#fff; color:var(--ink); border:1px solid var(--line); border-radius:12px; padding:9px 12px; font-size:15px; }
@@ -81,7 +81,7 @@
   .conv .x { border:0; background:none; color:var(--muted); font-size:15px; padding:2px 6px; }
   .empty { color:var(--muted); font-size:13px; text-align:center; padding:24px 10px; }
   /* 附件 */
-  #attachBtn { border:1px solid var(--line); background:#fff; border-radius:12px; font-size:18px; line-height:1; padding:0 12px; }
+  #attachBtn { border:1px solid var(--line); background:#fff; border-radius:12px; font-size:18px; line-height:1; padding:9px 12px; align-self:flex-end; }
   #attachBar { display:flex; flex-wrap:wrap; gap:8px; padding:8px 12px 0; }
   #attachBar:empty { display:none; }
   .chip { display:inline-flex; align-items:center; gap:4px; background:#fff; border:1px solid var(--line); border-radius:20px; padding:4px 10px; font-size:13px; max-width:100%; }
@@ -117,17 +117,17 @@
   <div id="list"><div class="hint">有什么想聊的？</div></div>
   <div id="attachBar"></div>
   <form id="f">
-    <div class="composerBox">
-      <div id="quoteBar"></div>
-      <textarea id="input" rows="1" placeholder="输入消息，回车发送（Shift+回车换行）"></textarea>
-    </div>
     <div class="inputRow">
       <button id="attachBtn" type="button" title="上传文件或图片">📎 附件</button>
-      <button id="quoteBtn" type="button" title="引用你在页面上选中的文字">引用文字</button>
-      <input id="file" type="file" multiple hidden
-        accept="image/*,.pdf,.txt,.md,.json,.csv,.log,.js,.ts,.py,.html,.css,.xml,.yaml,.yml,.sh,.ini,.conf" />
+      <div class="composerBox">
+        <div id="quoteBar"></div>
+        <textarea id="input" rows="1" placeholder="输入消息，回车发送（Shift+回车换行）"></textarea>
+      </div>
       <button id="send" type="submit">发送</button>
     </div>
+    <button id="quoteBtn" type="button" title="引用你在页面上选中的文字">引用文字</button>
+    <input id="file" type="file" multiple hidden
+      accept="image/*,.pdf,.txt,.md,.json,.csv,.log,.js,.ts,.py,.html,.css,.xml,.yaml,.yml,.sh,.ini,.conf" />
   </form>
 </div>
 
