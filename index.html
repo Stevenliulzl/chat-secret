@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="robots" content="noindex" />
+<title>聊天</title>
+<style>
+  :root { --bg:#f6f5f1; --card:#fff; --ink:#1f1e1c; --muted:#8a877f; --accent:#c96442; --line:#e6e3dc; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--ink);
+    font: 16px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  #app { display:flex; flex-direction:column; height:100dvh; max-width:820px; margin:0 auto; }
+  header { display:flex; align-items:center; justify-content:space-between; padding:12px 16px; border-bottom:1px solid var(--line); }
+  header b { font-size:17px; }
+  header button { background:none; border:1px solid var(--line); border-radius:8px; padding:4px 10px; color:var(--muted); font-size:14px; }
+  #list { flex:1; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:12px; }
+  .msg { max-width:88%; padding:10px 14px; border-radius:14px; white-space:pre-wrap; word-break:break-word; }
+  .user { align-self:flex-end; background:var(--accent); color:#fff; border-bottom-right-radius:4px; }
+  .assistant { align-self:flex-start; background:var(--card); border:1px solid var(--line); border-bottom-left-radius:4px; }
+  .err { align-self:center; color:#b3261e; font-size:14px; text-align:center; }
+  .hint { color:var(--muted); text-align:center; margin-top:30vh; }
+  form { display:flex; gap:8px; padding:10px 12px calc(10px + env(safe-area-inset-bottom)); border-top:1px solid var(--line); background:var(--bg); }
+  textarea { flex:1; resize:none; max-height:160px; padding:10px 12px; border:1px solid var(--line); border-radius:12px; font:inherit; background:#fff; }
+  form button { border:0; border-radius:12px; padding:0 18px; background:var(--accent); color:#fff; font-size:15px; }
+  form button:disabled { opacity:.5; }
+  #login { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:var(--bg); padding:16px; }
+  #login .box { background:#fff; border:1px solid var(--line); border-radius:16px; padding:24px; width:340px; max-width:100%; display:flex; flex-direction:column; gap:12px; }
+  #login input { padding:10px 12px; border:1px solid var(--line); border-radius:10px; font:inherit; }
+  #login button { padding:10px; border:0; border-radius:10px; background:var(--accent); color:#fff; font:inherit; }
+  #login .msg { font-size:14px; color:#b3261e; min-height:1.2em; }
+  #login .sub { font-size:12px; color:var(--muted); }
+  /* 会话列表侧栏 */
+  #mask { position:fixed; inset:0; background:rgba(0,0,0,.35); display:none; z-index:20; }
+  #mask.open { display:block; }
+  #drawer { position:fixed; top:0; left:0; bottom:0; width:280px; max-width:82vw; background:#fff; z-index:21;
+    transform:translateX(-102%); transition:transform .22s ease; display:flex; flex-direction:column; border-right:1px solid var(--line); }
+  #drawer.open { transform:none; }
+  #drawer .top { padding:14px 14px 10px; border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; }
+  #drawer .top b { font-size:15px; }
+  #drawer .top button { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:6px 10px; font-size:14px; }
+  #convlist { flex:1; overflow-y:auto; padding:8px; }
+  .conv { display:flex; align-items:center; gap:8px; padding:10px 10px; border-radius:10px; cursor:pointer; }
+  .conv:hover, .conv.active { background:#f1efe9; }
+  .conv .t { flex:1; font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .conv .d { font-size:12px; color:var(--muted); }
+  .conv .x { border:0; background:none; color:var(--muted); font-size:15px; padding:2px 6px; }
+  .empty { color:var(--muted); font-size:13px; text-align:center; padding:24px 10px; }
+  /* 附件 */
+  #attachBtn { border:1px solid var(--line); background:#fff; border-radius:12px; font-size:18px; line-height:1; padding:0 12px; }
+  #attachBar { display:flex; flex-wrap:wrap; gap:8px; padding:8px 12px 0; }
+  #attachBar:empty { display:none; }
+  .chip { display:inline-flex; align-items:center; gap:4px; background:#fff; border:1px solid var(--line); border-radius:20px; padding:4px 10px; font-size:13px; max-width:100%; }
+  .chip span.n { max-width:180px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .chip b { color:var(--muted); cursor:pointer; font-weight:400; }
+</style>
+</head>
+<body>
+<div id="app" style="visibility:hidden">
+  <header>
+    <button id="openDrawer" type="button" title="聊天记录">☰ 记录</button>
+    <b>Claude</b>
+    <button id="clear" type="button">新对话</button>
+  </header>
+  <div id="list"><div class="hint">有什么想聊的？</div></div>
+  <div id="attachBar"></div>
+  <form id="f">
+    <button id="attachBtn" type="button" title="上传文件或图片">📎</button>
+    <input id="file" type="file" multiple hidden
+      accept="image/*,.pdf,.txt,.md,.json,.csv,.log,.js,.ts,.py,.html,.css,.xml,.yaml,.yml,.sh,.ini,.conf" />
+    <textarea id="input" rows="1" placeholder="输入消息，回车发送（Shift+回车换行）"></textarea>
+    <button id="send" type="submit">发送</button>
+  </form>
+</div>
+
+<div id="mask"></div>
+<div id="drawer">
+  <div class="top"><b>聊天记录</b><button id="newConv" type="button">＋ 新对话</button></div>
+  <div id="convlist"><div class="empty">还没有记录</div></div>
+</div>
+
+<div id="login">
+  <div class="box">
+    <b>请输入访问密码</b>
+    <input id="pw" type="password" autocomplete="current-password" />
+    <label style="font-size:14px;color:#8a877f"><input id="remember" type="checkbox" checked /> 在这台设备上记住密码</label>
+    <button id="go" type="button">进入</button>
+    <div class="msg" id="msg"></div>
+    <div class="sub" id="updated"></div>
+  </div>
+</div>
+
+<script>
+const OWNER = "Stevenliulzl", REPO = "chat-secret";
+const $ = (id) => document.getElementById(id);
+const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+let base = "";        // 当前隧道的根地址
+let password = localStorage.getItem("wl_pw") || "";
+let history = JSON.parse(localStorage.getItem("wl_history") || "[]");
+let busy = false;
+
+function setMsg(t) { $("msg").textContent = t || ""; }
+function save() { localStorage.setItem("wl_history", JSON.stringify(history)); }
+
+async function fetchJson(url) {
+  const r = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(8000) });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return r.json();
+}
+// 同时读 raw 和 Pages，取最新的一份（?t= 避免缓存）
+async function loadLink() {
+  const sources = [
+    `https://raw.githubusercontent.com/${OWNER}/${REPO}/main/link.json?t=${Date.now()}`,
+    `link.json?t=${Date.now()}`,
+  ];
+  const out = (await Promise.allSettled(sources.map(fetchJson)))
+    .filter(r => r.status === "fulfilled").map(r => r.value);
+  if (!out.length) throw new Error("读取不到服务信息，请检查网络");
+  out.sort((a, b) => String(b.updated || "").localeCompare(String(a.updated || "")));
+  return out[0];
+}
+async function decryptUrl(data, pw) {
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveKey"]);
+  const key = await crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt: b64(data.salt), iterations: data.iter, hash: "SHA-256" },
+    k, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64(data.iv) }, key, b64(data.ct));
+  return new TextDecoder().decode(plain).replace(/\/$/, "");
+}
+async function apiLogin(pw) {
+  const r = await fetch(base + "/api/login", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password: pw }), signal: AbortSignal.timeout(15000),
+  });
+  return r.ok;
+}
+
+// 连接：读最新地址 → 解密 → 登录
+async function connect(pw) {
+  setMsg("正在连接…");
+  let data;
+  try { data = await loadLink(); } catch (e) { setMsg(e.message); return false; }
+  if (data.updated) $("updated").textContent = "服务更新时间：" + new Date(data.updated).toLocaleString();
+  if (!data.ct) { setMsg("聊天服务没有在运行，请开启电脑上的程序"); return false; }
+  let url;
+  try { url = await decryptUrl(data, pw); } catch { setMsg("密码不对"); return false; }
+  base = url;
+  try {
+    if (!(await apiLogin(pw))) { setMsg("密码不对"); return false; }
+  } catch { setMsg("连不上服务器（隧道可能正在重连），请稍等再点一次"); return false; }
+  return true;
+}
+
+// —— 会话记录 ——
+let convId = null;
+
+async function apiPost(path, payload) {
+  const r = await fetch(base + path, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password, ...payload }), signal: AbortSignal.timeout(15000),
+  });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return r.json();
+}
+async function loadConvList() {
+  let list = [];
+  try { list = await apiPost("/api/convs", {}); } catch { list = []; }
+  const box = $("convlist");
+  if (!list.length) { box.innerHTML = '<div class="empty">还没有记录</div>'; return; }
+  box.innerHTML = "";
+  for (const c of list) {
+    const row = document.createElement("div");
+    row.className = "conv" + (c.id === convId ? " active" : "");
+    const t = document.createElement("div");
+    t.className = "t"; t.textContent = c.title || "未命名对话";
+    const d = document.createElement("div");
+    d.className = "d"; d.textContent = new Date(c.updatedAt).toLocaleDateString();
+    const x = document.createElement("button");
+    x.className = "x"; x.type = "button"; x.textContent = "×"; x.title = "删除";
+    x.onclick = (e) => { e.stopPropagation(); delConv(c.id); };
+    row.append(t, d, x);
+    row.onclick = () => openConv(c.id);
+    box.appendChild(row);
+  }
+}
+async function openConv(id) {
+  try {
+    const c = await apiPost("/api/conv/get", { id });
+    convId = c.id;
+    history = Array.isArray(c.messages) ? c.messages : [];
+    save(); render();
+    closeDrawer(); loadConvList();
+  } catch (e) { alert("打开记录失败：" + e.message); }
+}
+async function saveConv() {
+  if (!history.length) return;
+  try {
+    const c = await apiPost("/api/conv/save", { id: convId, title: "", messages: history });
+    convId = c.id;
+    loadConvList();
+  } catch {}
+}
+async function delConv(id) {
+  if (!confirm("删除这条记录？")) return;
+  try { await apiPost("/api/conv/delete", { id }); } catch {}
+  if (id === convId) { convId = null; history = []; save(); render(); }
+  loadConvList();
+}
+function openDrawer() { $("mask").classList.add("open"); $("drawer").classList.add("open"); loadConvList(); }
+function closeDrawer() { $("mask").classList.remove("open"); $("drawer").classList.remove("open"); }
+$("openDrawer").onclick = openDrawer;
+$("mask").onclick = closeDrawer;
+$("newConv").onclick = () => { convId = null; history = []; save(); render(); closeDrawer(); loadConvList(); };
+
+function enterChat(pw) {
+  password = pw;
+  if ($("remember").checked) localStorage.setItem("wl_pw", pw);
+  localStorage.setItem("wl_pw", pw);
+  $("login").style.display = "none";
+  $("app").style.visibility = "visible";
+  render();
+  loadConvList();
+}
+
+$("go").onclick = async () => {
+  const btn = $("go"); if (btn.disabled) return;
+  const pw = $("pw").value.trim();
+  if (!pw) { setMsg("请输入密码"); return; }
+  btn.disabled = true; setMsg("正在验证…");
+  try { if (await connect(pw)) enterChat(pw); }
+  finally { btn.disabled = false; }
+};
+$("pw").onkeydown = (e) => { if (e.key === "Enter") $("go").click(); };
+
+// —— 聊天 ——
+function textOf(c) {
+  if (typeof c === "string") return c;
+  return c.map((b) => {
+    if (b.type === "text") {
+      // 文件内容块首行是"【文件 xxx】"，气泡里只显示这一行，避免整份文件刷屏
+      return /^【文件 /.test(b.text) ? b.text.split("\n")[0] : b.text;
+    }
+    if (b.type === "image") return "🖼 [图片]";
+    if (b.type === "document") return "📄 [文件]";
+    return "";
+  }).filter(Boolean).join("\n");
+}
+function bubble(role, text) {
+  const h = document.querySelector(".hint"); if (h) h.remove();
+  const d = document.createElement("div");
+  d.className = "msg " + role; d.textContent = text;
+  $("list").appendChild(d); $("list").scrollTop = 1e9; return d;
+}
+function render() {
+  $("list").innerHTML = history.length ? "" : '<div class="hint">有什么想聊的？</div>';
+  for (const m of history) bubble(m.role, textOf(m.content));
+}
+$("clear").onclick = () => { if (!busy) { convId = null; history = []; save(); render(); loadConvList(); } };
+$("input").addEventListener("input", (e) => { e.target.style.height = "auto"; e.target.style.height = e.target.scrollHeight + "px"; });
+$("input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("f").requestSubmit(); }
+});
+
+// —— 上传文件 / 图片 ——
+let attachments = [];           // [{ name, block, isImage }]
+const MAX_FILE = 15 * 1024 * 1024;   // 单个文件上限 15MB
+const MAX_ATTACH = 5;
+const TEXT_EXT = /\.(txt|md|markdown|json|csv|log|js|mjs|ts|tsx|jsx|py|html|htm|css|xml|yaml|yml|sh|ini|conf|toml|sql|java|c|cpp|h|go|rs)$/i;
+
+$("attachBtn").onclick = () => $("file").click();
+$("file").onchange = async (e) => {
+  for (const f of e.target.files) {
+    if (attachments.length >= MAX_ATTACH) { alert("最多 " + MAX_ATTACH + " 个附件"); break; }
+    if (f.size > MAX_FILE) { alert(f.name + " 超过 15MB，无法上传"); continue; }
+    const block = await fileToBlock(f);
+    if (!block) { alert(f.name + "：暂不支持这种文件类型"); continue; }
+    attachments.push({ name: f.name, block, isImage: f.type.startsWith("image/") });
+  }
+  e.target.value = "";
+  renderAttach();
+};
+function fileToBase64(f) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(String(r.result).split(",")[1] || "");
+    r.onerror = rej;
+    r.readAsDataURL(f);
+  });
+}
+async function fileToBlock(f) {
+  const type = f.type || "";
+  if (type.startsWith("image/")) {
+    return { type: "image", source: { type: "base64", media_type: type, data: await fileToBase64(f) } };
+  }
+  if (type === "application/pdf" || /\.pdf$/i.test(f.name)) {
+    return { type: "document", source: { type: "base64", media_type: "application/pdf", data: await fileToBase64(f) } };
+  }
+  if (type.startsWith("text/") || TEXT_EXT.test(f.name)) {
+    let text = await f.text();
+    if (text.length > 200000) text = text.slice(0, 200000) + "\n…（内容过长，已截断）";
+    return { type: "text", text: `【文件 ${f.name}】\n${text}` };
+  }
+  return null;
+}
+function renderAttach() {
+  const bar = $("attachBar");
+  bar.innerHTML = "";
+  attachments.forEach((a, i) => {
+    const chip = document.createElement("span");
+    chip.className = "chip";
+    const n = document.createElement("span");
+    n.className = "n"; n.textContent = (a.isImage ? "🖼 " : "📄 ") + a.name;
+    const x = document.createElement("b");
+    x.textContent = "×";
+    x.onclick = () => { attachments.splice(i, 1); renderAttach(); };
+    chip.append(n, x);
+    bar.appendChild(chip);
+  });
+}
+
+async function sendOnce(messages) {
+  const r = await fetch(base + "/api/chat", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password, messages }),
+  });
+  if (r.status === 401) throw new Error("密码失效");
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return r;
+}
+async function refreshBase() {
+  // 隧道换了地址时，重新解析并登录
+  try {
+    const data = await loadLink();
+    if (!data.ct) return false;
+    base = await decryptUrl(data, password);
+    return await apiLogin(password);
+  } catch { return false; }
+}
+
+$("f").onsubmit = async (e) => {
+  e.preventDefault();
+  const text = $("input").value.trim();
+  if ((!text && !attachments.length) || busy) return;
+  busy = true; $("send").disabled = true;
+  $("input").value = ""; $("input").style.height = "auto";
+  let userContent;
+  if (attachments.length) {
+    const blocks = attachments.map((a) => a.block);
+    if (text) blocks.push({ type: "text", text });
+    userContent = blocks;
+  } else {
+    userContent = text;
+  }
+  attachments = []; renderAttach();
+  history.push({ role: "user", content: userContent }); save();
+  bubble("user", textOf(userContent) || "（附件）");
+  const out = bubble("assistant", "…");
+  let shown = "", done = false;
+  try {
+    let r;
+    try { r = await sendOnce(history); }
+    catch (err) {
+      // 可能是隧道换了地址：刷新后重试一次
+      if (await refreshBase()) r = await sendOnce(history);
+      else throw err;
+    }
+    const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
+    while (true) {
+      const { value, done: end } = await reader.read();
+      if (end) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+        if (!line) continue;
+        let ev; try { ev = JSON.parse(line); } catch { continue; }
+        if (ev.t === "text") { shown += ev.d; out.textContent = shown; $("list").scrollTop = 1e9; }
+        else if (ev.t === "done") {
+          done = true;
+          if (ev.stop_reason === "refusal") out.textContent = shown || "（这个请求被拒绝了，换个说法试试）";
+          history.push({ role: "assistant", content: ev.content }); save();
+          saveConv();
+        } else if (ev.t === "error") throw new Error(ev.msg);
+      }
+    }
+    if (!done) throw new Error("连接中断了，请重发");
+  } catch (err) {
+    history.pop(); save(); render();
+    $("input").value = text;
+    bubble("err", err.message || "出错了");
+  } finally { busy = false; $("send").disabled = false; }
+};
+
+// 打开页面时，如果有记住的密码就自动连接
+window.addEventListener("error", (e) => setMsg("页面错误：" + e.message));
+(async () => {
+  if (!password) return;
+  $("pw").value = password;
+  setMsg("正在自动连接…");
+  try { if (await connect(password)) enterChat(password); else if (!$("msg").textContent) setMsg(""); }
+  catch {}
+})();
+</script>
+</body>
+</html>
