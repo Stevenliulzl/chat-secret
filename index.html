@@ -27,8 +27,8 @@
   form button { border:0; border-radius:12px; padding:9px 16px; background:var(--accent); color:#fff; font-size:15px; }
   form button:disabled { opacity:.5; }
   #attachBtn { background:#fff; color:var(--ink); border:1px solid var(--line); border-radius:12px; padding:9px 12px; font-size:15px; }
-  /* 引用：悬浮在输入框下方、紧贴页面最底部、居中 */
-  #quoteBtn { position:fixed; left:50%; bottom:calc(8px + env(safe-area-inset-bottom)); transform:translateX(-50%);
+  /* 引用：默认隐藏，选中文字时才浮现；位于输入框下方、页面最底部、居中 */
+  #quoteBtn { display:none; position:fixed; left:50%; bottom:calc(8px + env(safe-area-inset-bottom)); transform:translateX(-50%);
     background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:20px; padding:8px 18px;
     font-size:14px; white-space:nowrap; box-shadow:0 3px 12px rgba(0,0,0,.18); z-index:45; }
   /* 引用预览 */
@@ -105,7 +105,6 @@
   </header>
   <div id="list"><div class="hint">有什么想聊的？</div></div>
   <div id="attachBar"></div>
-  <div id="quoteBar"></div>
   <form id="f">
     <textarea id="input" rows="1" placeholder="输入消息，回车发送（Shift+回车换行）"></textarea>
     <div class="inputRow">
@@ -528,36 +527,35 @@ function renderAttach() {
   });
 }
 
-// —— 引用选中文字 ——
-let quotes = [];
-function renderQuotes() {
-  const bar = $("quoteBar"); bar.innerHTML = "";
-  quotes.forEach((q, i) => {
-    const chip = document.createElement("span"); chip.className = "qchip";
-    const n = document.createElement("span"); n.className = "n";
-    n.textContent = "❝ " + q.replace(/\s+/g, " ").slice(0, 60);
-    const x = document.createElement("b"); x.textContent = "×";
-    x.onclick = () => { quotes.splice(i, 1); renderQuotes(); };
-    chip.append(n, x); bar.appendChild(chip);
-  });
-}
-let lastSelText = "";  // 记住最近一次选中的文字（手机点按钮会把选区清空，用这个兜底）
+// —— 引用：选中文字才显示按钮；点了把文字直接追加进输入框，可无限次 ——
+let lastSelText = "";
+function hideQuoteBtn() { const b = $("quoteBtn"); if (b) b.style.display = "none"; }
 document.addEventListener("selectionchange", () => {
   const s = window.getSelection ? window.getSelection() : null;
   const t = s ? s.toString().trim() : "";
-  if (t) lastSelText = t;
+  if (t) { lastSelText = t; const b = $("quoteBtn"); if (b) b.style.display = "block"; }
 });
 $("quoteBtn").onclick = () => {
   const sel = window.getSelection ? window.getSelection() : null;
   let t = sel ? sel.toString().trim() : "";
-  if (!t) t = lastSelText;
-  if (!t) { alert("请先在页面上选中要引用的文字，再点“引用”"); return; }
-  if (t.length > 2000) t = t.slice(0, 2000) + "…";
-  quotes.push(t);
+  if (!t) t = lastSelText;   // 手机点按钮会清空选区，用兜底
+  if (!t) { hideQuoteBtn(); return; }
+  if (t.length > 4000) t = t.slice(0, 4000) + "…";
+  const ta = $("input");
+  const cur = ta.value.replace(/\s*$/, "");
+  ta.value = (cur ? cur + "\n" : "") + t + "\n";
+  ta.dispatchEvent(new Event("input"));
+  try { ta.focus(); } catch {}
   lastSelText = "";
   if (sel && sel.removeAllRanges) sel.removeAllRanges();
-  renderQuotes();
+  hideQuoteBtn();
 };
+// 点空白处（且没有选区）时隐藏按钮
+document.addEventListener("click", (e) => {
+  if (e.target && e.target.id === "quoteBtn") return;
+  const s = window.getSelection ? window.getSelection() : null;
+  if (!s || !s.toString().trim()) hideQuoteBtn();
+});
 // —— 全局加载提示 ——
 function showBusy(t) { $("busyText").textContent = t || "加载中…"; $("busy").hidden = false; }
 function hideBusy() { $("busy").hidden = true; }
@@ -585,16 +583,12 @@ async function refreshBase() {
 $("f").onsubmit = async (e) => {
   e.preventDefault();
   const text = $("input").value.trim();
-  if ((!text && !attachments.length && !quotes.length) || busy) return;
+  if ((!text && !attachments.length) || busy) return;
   busy = true; $("send").disabled = true;
   $("input").value = ""; $("input").style.height = "auto";
   let userContent;
-  const quotePrefix = quotes.length
-    ? "【引用】\n" + quotes.map((q) => q.split("\n").map((l) => "> " + l).join("\n")).join("\n")
-    : "";
   if (attachments.length) {
     const blocks = [];
-    if (quotePrefix) blocks.push({ type: "text", text: quotePrefix });
     const multi = attachments.filter((a) => a.isImage && a.blocks.length > 1);
     if (multi.length) {
       const total = multi.reduce((s, a) => s + a.blocks.length, 0);
@@ -604,10 +598,9 @@ $("f").onsubmit = async (e) => {
     if (text) blocks.push({ type: "text", text });
     userContent = blocks;
   } else {
-    userContent = quotePrefix ? (quotePrefix + (text ? "\n\n" + text : "")) : text;
+    userContent = text;
   }
   attachments = []; renderAttach();
-  quotes = []; renderQuotes();
   history.push({ role: "user", content: userContent }); save();
   bubble("user", textOf(userContent) || "（附件）");
   const hasImg = Array.isArray(userContent) && userContent.some((b) => b.type === "image");
