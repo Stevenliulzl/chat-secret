@@ -20,10 +20,24 @@
   .assistant { align-self:flex-start; background:var(--card); border:1px solid var(--line); border-bottom-left-radius:4px; }
   .err { align-self:center; color:#b3261e; font-size:14px; text-align:center; }
   .hint { color:var(--muted); text-align:center; margin-top:30vh; }
-  form { display:flex; gap:8px; padding:10px 12px calc(10px + env(safe-area-inset-bottom)); border-top:1px solid var(--line); background:var(--bg); }
-  textarea { flex:1; resize:none; max-height:160px; padding:10px 12px; border:1px solid var(--line); border-radius:12px; font:inherit; background:#fff; }
-  form button { border:0; border-radius:12px; padding:0 18px; background:var(--accent); color:#fff; font-size:15px; }
+  form { display:flex; flex-direction:column; gap:8px; padding:10px 12px calc(10px + env(safe-area-inset-bottom)); border-top:1px solid var(--line); background:var(--bg); }
+  textarea { width:100%; resize:none; max-height:160px; padding:10px 12px; border:1px solid var(--line); border-radius:12px; font:inherit; background:#fff; }
+  .inputRow { display:flex; align-items:center; gap:8px; }
+  .inputRow #send { margin-left:auto; }
+  form button { border:0; border-radius:12px; padding:9px 16px; background:var(--accent); color:#fff; font-size:15px; }
   form button:disabled { opacity:.5; }
+  #attachBtn, #quoteBtn { background:#fff; color:var(--ink); border:1px solid var(--line); border-radius:12px; padding:9px 12px; font-size:15px; }
+  /* 引用预览 */
+  #quoteBar { display:flex; flex-wrap:wrap; gap:8px; padding:8px 12px 0; }
+  #quoteBar:empty { display:none; }
+  .qchip { display:inline-flex; align-items:center; gap:4px; background:#fff7ef; border:1px solid #e8c9a8; border-radius:10px; padding:4px 10px; font-size:13px; max-width:100%; }
+  .qchip span.n { max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .qchip b { color:var(--muted); cursor:pointer; font-weight:400; }
+  /* 全局加载提示 */
+  #busy { position:fixed; left:50%; top:64px; transform:translateX(-50%); background:rgba(31,30,28,.92); color:#fff; padding:8px 16px; border-radius:20px; font-size:14px; z-index:60; display:flex; align-items:center; gap:8px; box-shadow:0 4px 14px rgba(0,0,0,.18); }
+  #busy[hidden] { display:none; }
+  .spinner { width:14px; height:14px; border:2px solid rgba(255,255,255,.3); border-top-color:#fff; border-radius:50%; animation:spin .7s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
   #login { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:var(--bg); padding:16px; }
   #login .box { background:#fff; border:1px solid var(--line); border-radius:16px; padding:24px; width:340px; max-width:100%; display:flex; flex-direction:column; gap:12px; }
   #login input { padding:10px 12px; border:1px solid var(--line); border-radius:10px; font:inherit; }
@@ -82,14 +96,20 @@
   </header>
   <div id="list"><div class="hint">有什么想聊的？</div></div>
   <div id="attachBar"></div>
+  <div id="quoteBar"></div>
   <form id="f">
-    <button id="attachBtn" type="button" title="上传文件或图片">📎</button>
-    <input id="file" type="file" multiple hidden
-      accept="image/*,.pdf,.txt,.md,.json,.csv,.log,.js,.ts,.py,.html,.css,.xml,.yaml,.yml,.sh,.ini,.conf" />
     <textarea id="input" rows="1" placeholder="输入消息，回车发送（Shift+回车换行）"></textarea>
-    <button id="send" type="submit">发送</button>
+    <div class="inputRow">
+      <button id="attachBtn" type="button" title="上传文件或图片">📎 附件</button>
+      <button id="quoteBtn" type="button" title="引用你在页面上选中的文字">❝ 引用</button>
+      <input id="file" type="file" multiple hidden
+        accept="image/*,.pdf,.txt,.md,.json,.csv,.log,.js,.ts,.py,.html,.css,.xml,.yaml,.yml,.sh,.ini,.conf" />
+      <button id="send" type="submit">发送</button>
+    </div>
   </form>
 </div>
+
+<div id="busy" hidden><span class="spinner"></span><span id="busyText">加载中…</span></div>
 
 <div id="mask"></div>
 <div id="drawer">
@@ -223,6 +243,7 @@ async function loadConvList() {
   }
 }
 async function openConv(id) {
+  showBusy("正在打开记录…");
   try {
     const c = await apiPost("/api/conv/get", { id });
     setConvId(c.id);
@@ -230,6 +251,7 @@ async function openConv(id) {
     save(); render();
     closeDrawer(); loadConvList();
   } catch (e) { alert("打开记录失败：" + e.message); }
+  finally { hideBusy(); }
 }
 async function saveConv() {
   if (!history.length) return;
@@ -486,6 +508,32 @@ function renderAttach() {
   });
 }
 
+// —— 引用选中文字 ——
+let quotes = [];
+function renderQuotes() {
+  const bar = $("quoteBar"); bar.innerHTML = "";
+  quotes.forEach((q, i) => {
+    const chip = document.createElement("span"); chip.className = "qchip";
+    const n = document.createElement("span"); n.className = "n";
+    n.textContent = "❝ " + q.replace(/\s+/g, " ").slice(0, 60);
+    const x = document.createElement("b"); x.textContent = "×";
+    x.onclick = () => { quotes.splice(i, 1); renderQuotes(); };
+    chip.append(n, x); bar.appendChild(chip);
+  });
+}
+$("quoteBtn").onclick = () => {
+  const sel = window.getSelection ? window.getSelection() : null;
+  let t = sel ? sel.toString().trim() : "";
+  if (!t) { alert("请先在页面上选中要引用的文字，再点“引用”"); return; }
+  if (t.length > 2000) t = t.slice(0, 2000) + "…";
+  quotes.push(t);
+  if (sel && sel.removeAllRanges) sel.removeAllRanges();
+  renderQuotes();
+};
+// —— 全局加载提示 ——
+function showBusy(t) { $("busyText").textContent = t || "加载中…"; $("busy").hidden = false; }
+function hideBusy() { $("busy").hidden = true; }
+
 async function sendOnce(messages) {
   const r = await fetch(base + "/api/chat", {
     method: "POST", headers: { "Content-Type": "application/json" },
@@ -509,12 +557,16 @@ async function refreshBase() {
 $("f").onsubmit = async (e) => {
   e.preventDefault();
   const text = $("input").value.trim();
-  if ((!text && !attachments.length) || busy) return;
+  if ((!text && !attachments.length && !quotes.length) || busy) return;
   busy = true; $("send").disabled = true;
   $("input").value = ""; $("input").style.height = "auto";
   let userContent;
+  const quotePrefix = quotes.length
+    ? "【引用】\n" + quotes.map((q) => q.split("\n").map((l) => "> " + l).join("\n")).join("\n")
+    : "";
   if (attachments.length) {
     const blocks = [];
+    if (quotePrefix) blocks.push({ type: "text", text: quotePrefix });
     const multi = attachments.filter((a) => a.isImage && a.blocks.length > 1);
     if (multi.length) {
       const total = multi.reduce((s, a) => s + a.blocks.length, 0);
@@ -524,13 +576,14 @@ $("f").onsubmit = async (e) => {
     if (text) blocks.push({ type: "text", text });
     userContent = blocks;
   } else {
-    userContent = text;
+    userContent = quotePrefix ? (quotePrefix + (text ? "\n\n" + text : "")) : text;
   }
   attachments = []; renderAttach();
+  quotes = []; renderQuotes();
   history.push({ role: "user", content: userContent }); save();
   bubble("user", textOf(userContent) || "（附件）");
   const hasImg = Array.isArray(userContent) && userContent.some((b) => b.type === "image");
-  const out = bubble("assistant", hasImg ? "⏳ 正在上传图片并处理…" : "…", true);
+  const out = bubble("assistant", hasImg ? "⏳ 正在上传图片并处理…" : "正在思考…", true);
   let shown = "", done = false;
   try {
     let r;
