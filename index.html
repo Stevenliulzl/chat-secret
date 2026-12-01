@@ -325,10 +325,9 @@ async function imageToBlocks(f) {
     const ctx = canvas.getContext("2d");
     ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, drawW, dh);
     ctx.drawImage(img, 0, sy0, W, sh, 0, 0, drawW, dh);
-    let dataUrl = canvas.toDataURL("image/png");
-    if (dataUrl.length > 8_000_000) dataUrl = canvas.toDataURL("image/jpeg", 0.9); // 体积过大改 JPEG
+    let dataUrl = canvas.toDataURL("image/jpeg", 0.92); // 切段图用 JPEG：体积小、上传快，截图文字仍清晰
     const comma = dataUrl.indexOf(",");
-    const media = dataUrl.slice(5, dataUrl.indexOf(";")); // data:image/png;base64,... → image/png
+    const media = dataUrl.slice(5, dataUrl.indexOf(";")); // data:image/jpeg;base64,... → image/jpeg
     blocks.push({ type: "image", source: { type: "base64", media_type: media, data: dataUrl.slice(comma + 1) } });
   }
   return blocks;
@@ -398,6 +397,7 @@ async function sendOnce(messages) {
   const r = await fetch(base + "/api/chat", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ password, messages }),
+    signal: AbortSignal.timeout(300000), // 大图上传可能较慢，给 5 分钟
   });
   if (r.status === 401) throw new Error("密码失效");
   if (!r.ok) throw new Error("HTTP " + r.status);
@@ -436,7 +436,8 @@ $("f").onsubmit = async (e) => {
   attachments = []; renderAttach();
   history.push({ role: "user", content: userContent }); save();
   bubble("user", textOf(userContent) || "（附件）");
-  const out = bubble("assistant", "…");
+  const hasImg = Array.isArray(userContent) && userContent.some((b) => b.type === "image");
+  const out = bubble("assistant", hasImg ? "⏳ 正在上传图片并处理…" : "…");
   let shown = "", done = false;
   try {
     let r;
@@ -469,7 +470,10 @@ $("f").onsubmit = async (e) => {
   } catch (err) {
     history.pop(); save(); render();
     $("input").value = text;
-    bubble("err", err.message || "出错了");
+    const msg = (err.name === "TimeoutError" || err.name === "AbortError")
+      ? "上传或生成超时（图片较大），请稍后重试，或压缩后再发"
+      : (err.message || "出错了");
+    bubble("err", msg);
   } finally { busy = false; $("send").disabled = false; }
 };
 
