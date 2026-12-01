@@ -527,14 +527,29 @@ function renderAttach() {
   });
 }
 
-// —— 引用：选中文字才显示按钮；点了把文字直接追加进输入框，可无限次 ——
+// —— 引用：选中文字才显示按钮；点了以「引用」格式插入输入框，可无限次 ——
 let lastSelText = "";
 function hideQuoteBtn() { const b = $("quoteBtn"); if (b) b.style.display = "none"; }
+function selectionInInput() {
+  const s = window.getSelection ? window.getSelection() : null;
+  let n = s && s.anchorNode;
+  while (n) { if (n.nodeType === 1 && (n.id === "input" || n.id === "quoteBtn")) return true; n = n.parentNode; }
+  return false;
+}
 document.addEventListener("selectionchange", () => {
   const s = window.getSelection ? window.getSelection() : null;
   const t = s ? s.toString().trim() : "";
-  if (t) { lastSelText = t; const b = $("quoteBtn"); if (b) b.style.display = "block"; }
+  if (t && !selectionInInput()) { lastSelText = t; const b = $("quoteBtn"); if (b) b.style.display = "block"; }
 });
+// 选到代码用 ``` 围栏，普通段落用 `> 每行` 引用块
+function formatQuote(t) {
+  const s = window.getSelection ? window.getSelection() : null;
+  let isCode = false, n = s && s.anchorNode;
+  while (n) { if (n.nodeType === 1 && (n.tagName === "PRE" || n.tagName === "CODE")) { isCode = true; break; } n = n.parentNode; }
+  if (!isCode && t.includes("\n") && /[{};=<>]|^\s{2,}/m.test(t)) isCode = true;
+  if (isCode) return "```\n" + t + "\n```\n\n";
+  return t.split("\n").map((l) => "> " + l).join("\n") + "\n\n";
+}
 $("quoteBtn").onclick = () => {
   const sel = window.getSelection ? window.getSelection() : null;
   let t = sel ? sel.toString().trim() : "";
@@ -543,16 +558,21 @@ $("quoteBtn").onclick = () => {
   if (t.length > 4000) t = t.slice(0, 4000) + "…";
   const ta = $("input");
   const cur = ta.value.replace(/\s*$/, "");
-  ta.value = (cur ? cur + "\n" : "") + t + "\n";
+  ta.value = (cur ? cur + "\n" : "") + formatQuote(t);
   ta.dispatchEvent(new Event("input"));
   try { ta.focus(); } catch {}
   lastSelText = "";
   if (sel && sel.removeAllRanges) sel.removeAllRanges();
   hideQuoteBtn();
 };
-// 点空白处（且没有选区）时隐藏按钮
+// 点空白处 / Esc / 滚动 → 收起按钮
 document.addEventListener("click", (e) => {
   if (e.target && e.target.id === "quoteBtn") return;
+  const s = window.getSelection ? window.getSelection() : null;
+  if (!s || !s.toString().trim()) hideQuoteBtn();
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideQuoteBtn(); });
+$("list").addEventListener("scroll", () => {
   const s = window.getSelection ? window.getSelection() : null;
   if (!s || !s.toString().trim()) hideQuoteBtn();
 });
