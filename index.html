@@ -22,6 +22,10 @@
   .hint { color:var(--muted); text-align:center; margin-top:30vh; }
   form { display:flex; flex-direction:column; gap:8px; padding:10px 12px calc(46px + env(safe-area-inset-bottom)); border-top:1px solid var(--line); background:var(--bg); }
   textarea { width:100%; resize:none; max-height:160px; padding:10px 12px; border:1px solid var(--line); border-radius:12px; font:inherit; background:#fff; }
+  /* 输入框外壳：引用标签与输入框在同一个框里 */
+  .composerBox { display:flex; flex-direction:column; gap:6px; border:1px solid var(--line); border-radius:12px; background:#fff; padding:8px; }
+  .composerBox #input { border:0; padding:4px; background:transparent; border-radius:0; }
+  .composerBox #quoteBar { padding:0; }
   .inputRow { display:flex; align-items:center; gap:8px; position:relative; }
   .inputRow #send { margin-left:auto; }
   form button { border:0; border-radius:12px; padding:9px 16px; background:var(--accent); color:#fff; font-size:15px; }
@@ -108,9 +112,11 @@
   </header>
   <div id="list"><div class="hint">有什么想聊的？</div></div>
   <div id="attachBar"></div>
-  <div id="quoteBar"></div>
   <form id="f">
-    <textarea id="input" rows="1" placeholder="输入消息，回车发送（Shift+回车换行）"></textarea>
+    <div class="composerBox">
+      <div id="quoteBar"></div>
+      <textarea id="input" rows="1" placeholder="输入消息，回车发送（Shift+回车换行）"></textarea>
+    </div>
     <div class="inputRow">
       <button id="attachBtn" type="button" title="上传文件或图片">📎 附件</button>
       <button id="quoteBtn" type="button" title="引用你在页面上选中的文字">❝ 引用</button>
