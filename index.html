@@ -38,6 +38,11 @@
   #busy[hidden] { display:none; }
   .spinner { width:14px; height:14px; border:2px solid rgba(255,255,255,.3); border-top-color:#fff; border-radius:50%; animation:spin .7s linear infinite; }
   @keyframes spin { to { transform:rotate(360deg); } }
+  /* 回到底部按钮 */
+  #toBottom { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(96px + env(safe-area-inset-bottom));
+    background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:20px; padding:8px 14px;
+    font-size:13px; z-index:40; box-shadow:0 2px 10px rgba(0,0,0,.12); display:none; }
+  #toBottom.show { display:block; }
   #login { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:var(--bg); padding:16px; }
   #login .box { background:#fff; border:1px solid var(--line); border-radius:16px; padding:24px; width:340px; max-width:100%; display:flex; flex-direction:column; gap:12px; }
   #login input { padding:10px 12px; border:1px solid var(--line); border-radius:10px; font:inherit; }
@@ -110,6 +115,7 @@
 </div>
 
 <div id="busy" hidden><span class="spinner"></span><span id="busyText">加载中…</span></div>
+<button id="toBottom" type="button">↓ 回到底部</button>
 
 <div id="mask"></div>
 <div id="drawer">
@@ -136,6 +142,7 @@ let base = "";        // 当前隧道的根地址
 let password = localStorage.getItem("wl_pw") || "";
 let history = (() => { try { return JSON.parse(localStorage.getItem("wl_history") || "[]"); } catch { return []; } })();
 let busy = false;
+let stickToBottom = true;   // 是否自动跟随到最新（用户往上翻看时为 false）
 
 function setMsg(t) { $("msg").textContent = t || ""; }
 function save() {
@@ -383,12 +390,21 @@ function bubble(role, text, md) {
   const d = document.createElement("div");
   d.className = "msg " + role + (md ? " md" : "");
   if (md) d.innerHTML = renderMd(text); else d.textContent = text;
-  $("list").appendChild(d); $("list").scrollTop = 1e9; return d;
+  $("list").appendChild(d); if (stickToBottom) $("list").scrollTop = 1e9; return d;
 }
 function render() {
   $("list").innerHTML = history.length ? "" : '<div class="hint">有什么想聊的？</div>';
   for (const m of history) bubble(m.role, textOf(m.content), m.role === "assistant");
+  stickToBottom = true; $("list").scrollTop = 1e9;
+  const tb = $("toBottom"); if (tb) tb.classList.remove("show");
 }
+// 滚动跟随：只有停留在底部时才自动滚到最新，往上翻看时不打扰
+function isNearBottom() { const el = $("list"); return el.scrollHeight - el.scrollTop - el.clientHeight < 80; }
+$("list").addEventListener("scroll", () => {
+  stickToBottom = isNearBottom();
+  $("toBottom").classList.toggle("show", !stickToBottom);
+});
+$("toBottom").onclick = () => { stickToBottom = true; $("list").scrollTop = 1e9; $("toBottom").classList.remove("show"); };
 $("clear").onclick = () => { if (!busy) { setConvId(null); history = []; save(); render(); loadConvList(); } };
 $("input").addEventListener("input", (e) => { e.target.style.height = "auto"; e.target.style.height = e.target.scrollHeight + "px"; });
 $("input").addEventListener("keydown", (e) => {
@@ -603,7 +619,7 @@ $("f").onsubmit = async (e) => {
         const line = buf.slice(0, i); buf = buf.slice(i + 1);
         if (!line) continue;
         let ev; try { ev = JSON.parse(line); } catch { continue; }
-        if (ev.t === "text") { shown += ev.d; out.innerHTML = renderMd(shown); $("list").scrollTop = 1e9; }
+        if (ev.t === "text") { shown += ev.d; out.innerHTML = renderMd(shown); if (stickToBottom) $("list").scrollTop = 1e9; }
         else if (ev.t === "done") {
           done = true;
           if (ev.stop_reason === "refusal") out.innerHTML = renderMd(shown || "（这个请求被拒绝了，换个说法试试）");
