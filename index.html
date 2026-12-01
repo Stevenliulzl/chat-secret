@@ -166,7 +166,8 @@ async function connect(pw) {
 }
 
 // —— 会话记录 ——
-let convId = null;
+let convId = localStorage.getItem("wl_convId") || null;
+function setConvId(id) { convId = id || null; try { id ? localStorage.setItem("wl_convId", id) : localStorage.removeItem("wl_convId"); } catch {} }
 
 async function apiPost(path, payload) {
   const r = await fetch(base + path, {
@@ -200,7 +201,7 @@ async function loadConvList() {
 async function openConv(id) {
   try {
     const c = await apiPost("/api/conv/get", { id });
-    convId = c.id;
+    setConvId(c.id);
     history = Array.isArray(c.messages) ? c.messages : [];
     save(); render();
     closeDrawer(); loadConvList();
@@ -210,21 +211,21 @@ async function saveConv() {
   if (!history.length) return;
   try {
     const c = await apiPost("/api/conv/save", { id: convId, title: "", messages: history });
-    convId = c.id;
+    setConvId(c.id);
     loadConvList();
   } catch {}
 }
 async function delConv(id) {
   if (!confirm("删除这条记录？")) return;
   try { await apiPost("/api/conv/delete", { id }); } catch {}
-  if (id === convId) { convId = null; history = []; save(); render(); }
+  if (id === convId) { setConvId(null); history = []; save(); render(); }
   loadConvList();
 }
 function openDrawer() { $("mask").classList.add("open"); $("drawer").classList.add("open"); loadConvList(); }
 function closeDrawer() { $("mask").classList.remove("open"); $("drawer").classList.remove("open"); }
 $("openDrawer").onclick = openDrawer;
 $("mask").onclick = closeDrawer;
-$("newConv").onclick = () => { convId = null; history = []; save(); render(); closeDrawer(); loadConvList(); };
+$("newConv").onclick = () => { setConvId(null); history = []; save(); render(); closeDrawer(); loadConvList(); };
 
 function enterChat(pw) {
   password = pw;
@@ -234,6 +235,14 @@ function enterChat(pw) {
   $("app").style.visibility = "visible";
   render();
   loadConvList();
+  if (convId) restoreConv(convId);
+}
+// 刷新后从服务器恢复完整对话（含图片），避免本地缓存里的图片占位导致模型看不到
+async function restoreConv(id) {
+  try {
+    const c = await apiPost("/api/conv/get", { id });
+    if (Array.isArray(c.messages) && c.messages.length) { history = c.messages; setConvId(c.id); render(); }
+  } catch {}
 }
 
 $("go").onclick = async () => {
@@ -274,7 +283,7 @@ function render() {
   $("list").innerHTML = history.length ? "" : '<div class="hint">有什么想聊的？</div>';
   for (const m of history) bubble(m.role, textOf(m.content));
 }
-$("clear").onclick = () => { if (!busy) { convId = null; history = []; save(); render(); loadConvList(); } };
+$("clear").onclick = () => { if (!busy) { setConvId(null); history = []; save(); render(); loadConvList(); } };
 $("input").addEventListener("input", (e) => { e.target.style.height = "auto"; e.target.style.height = e.target.scrollHeight + "px"; });
 $("input").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("f").requestSubmit(); }
