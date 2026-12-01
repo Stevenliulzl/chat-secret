@@ -37,6 +37,9 @@
   .qchip { display:inline-flex; align-items:center; gap:4px; background:#fff7ef; border:1px solid #e8c9a8; border-radius:10px; padding:4px 10px; font-size:13px; max-width:100%; }
   .qchip span.n { max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .qchip b { color:var(--muted); cursor:pointer; font-weight:400; }
+  .qchip span.n:hover { text-decoration: underline; }
+  .msg.flash { animation: msgflash 1.6s ease; }
+  @keyframes msgflash { 0%{box-shadow:0 0 0 0 rgba(201,100,66,.55);} 30%{box-shadow:0 0 0 4px rgba(201,100,66,.5);} 100%{box-shadow:0 0 0 0 rgba(201,100,66,0);} }
   /* 全局加载提示 */
   #busy { position:fixed; left:50%; top:64px; transform:translateX(-50%); background:rgba(31,30,28,.92); color:#fff; padding:8px 16px; border-radius:20px; font-size:14px; z-index:60; display:flex; align-items:center; gap:8px; box-shadow:0 4px 14px rgba(0,0,0,.18); }
   #busy[hidden] { display:none; }
@@ -105,6 +108,7 @@
   </header>
   <div id="list"><div class="hint">有什么想聊的？</div></div>
   <div id="attachBar"></div>
+  <div id="quoteBar"></div>
   <form id="f">
     <textarea id="input" rows="1" placeholder="输入消息，回车发送（Shift+回车换行）"></textarea>
     <div class="inputRow">
@@ -527,8 +531,9 @@ function renderAttach() {
   });
 }
 
-// —— 引用：选中文字才显示按钮；点了以「引用」格式插入输入框，可无限次 ——
+// —— 引用：选中才显示按钮；点了变成输入框上方的引用预览标签（只显示开头），可多次；点击标签定位原文 ——
 let lastSelText = "";
+let quotes = [];   // { text, index, preview }
 function hideQuoteBtn() { const b = $("quoteBtn"); if (b) b.style.display = "none"; }
 function selectionInInput() {
   const s = window.getSelection ? window.getSelection() : null;
@@ -541,26 +546,43 @@ document.addEventListener("selectionchange", () => {
   const t = s ? s.toString().trim() : "";
   if (t && !selectionInInput()) { lastSelText = t; const b = $("quoteBtn"); if (b) b.style.display = "block"; }
 });
-// 选到代码用 ``` 围栏，普通段落用 `> 每行` 引用块
-function formatQuote(t) {
-  const s = window.getSelection ? window.getSelection() : null;
-  let isCode = false, n = s && s.anchorNode;
-  while (n) { if (n.nodeType === 1 && (n.tagName === "PRE" || n.tagName === "CODE")) { isCode = true; break; } n = n.parentNode; }
-  if (!isCode && t.includes("\n") && /[{};=<>]|^\s{2,}/m.test(t)) isCode = true;
-  if (isCode) return "```\n" + t + "\n```\n\n";
-  return t.split("\n").map((l) => "> " + l).join("\n") + "\n\n";
+function renderQuotes() {
+  const bar = $("quoteBar"); if (!bar) return;
+  bar.innerHTML = "";
+  quotes.forEach((q, i) => {
+    const chip = document.createElement("span"); chip.className = "qchip"; chip.title = q.text.slice(0, 300);
+    const n = document.createElement("span"); n.className = "n"; n.textContent = "❝ " + q.preview;
+    n.style.cursor = "pointer"; n.title = "点击定位到原文";
+    n.onclick = () => locateQuote(q);
+    const x = document.createElement("b"); x.textContent = "×";
+    x.onclick = (e) => { e.stopPropagation(); quotes.splice(i, 1); renderQuotes(); };
+    chip.append(n, x); bar.appendChild(chip);
+  });
+}
+function locateQuote(q) {
+  const msgs = [...document.querySelectorAll("#list .msg")];
+  const el = msgs[q.index];
+  if (!el) return;
+  el.scrollIntoView({ behavior: "smooth", block: "center" });
+  el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
+  setTimeout(() => el.classList.remove("flash"), 1600);
 }
 $("quoteBtn").onclick = () => {
   const sel = window.getSelection ? window.getSelection() : null;
   let t = sel ? sel.toString().trim() : "";
   if (!t) t = lastSelText;   // 手机点按钮会清空选区，用兜底
   if (!t) { hideQuoteBtn(); return; }
-  if (t.length > 4000) t = t.slice(0, 4000) + "…";
-  const ta = $("input");
-  const cur = ta.value.replace(/\s*$/, "");
-  ta.value = (cur ? cur + "\n" : "") + formatQuote(t);
-  ta.dispatchEvent(new Event("input"));
-  try { ta.focus(); } catch {}
+  if (t.length > 8000) t = t.slice(0, 8000) + "…";
+  let idx = -1;
+  try {
+    const a = sel && sel.anchorNode;
+    const em = a && (a.nodeType === 1 ? a : a.parentElement);
+    const msgEl = em && em.closest && em.closest(".msg");
+    if (msgEl) idx = [...document.querySelectorAll("#list .msg")].indexOf(msgEl);
+  } catch {}
+  const flat = t.replace(/\s+/g, " ");
+  quotes.push({ text: t, index: idx, preview: flat.slice(0, 16) + (flat.length > 16 ? "…" : "") });
+  renderQuotes();
   lastSelText = "";
   if (sel && sel.removeAllRanges) sel.removeAllRanges();
   hideQuoteBtn();
@@ -603,12 +625,16 @@ async function refreshBase() {
 $("f").onsubmit = async (e) => {
   e.preventDefault();
   const text = $("input").value.trim();
-  if ((!text && !attachments.length) || busy) return;
+  if ((!text && !attachments.length && !quotes.length) || busy) return;
   busy = true; $("send").disabled = true;
   $("input").value = ""; $("input").style.height = "auto";
   let userContent;
+  const quotePrefix = quotes.length
+    ? "【引用】\n" + quotes.map((q) => q.text.split("\n").map((l) => "> " + l).join("\n")).join("\n")
+    : "";
   if (attachments.length) {
     const blocks = [];
+    if (quotePrefix) blocks.push({ type: "text", text: quotePrefix });
     const multi = attachments.filter((a) => a.isImage && a.blocks.length > 1);
     if (multi.length) {
       const total = multi.reduce((s, a) => s + a.blocks.length, 0);
@@ -618,9 +644,10 @@ $("f").onsubmit = async (e) => {
     if (text) blocks.push({ type: "text", text });
     userContent = blocks;
   } else {
-    userContent = text;
+    userContent = quotePrefix ? (quotePrefix + (text ? "\n\n" + text : "")) : text;
   }
   attachments = []; renderAttach();
+  quotes = []; renderQuotes();
   history.push({ role: "user", content: userContent }); save();
   bubble("user", textOf(userContent) || "（附件）");
   const hasImg = Array.isArray(userContent) && userContent.some((b) => b.type === "image");
