@@ -537,12 +537,20 @@ function renderQuotes() {
     chip.append(n, x); bar.appendChild(chip);
   });
 }
+let lastSelText = "";  // 记住最近一次选中的文字（手机点按钮会把选区清空，用这个兜底）
+document.addEventListener("selectionchange", () => {
+  const s = window.getSelection ? window.getSelection() : null;
+  const t = s ? s.toString().trim() : "";
+  if (t) lastSelText = t;
+});
 $("quoteBtn").onclick = () => {
   const sel = window.getSelection ? window.getSelection() : null;
   let t = sel ? sel.toString().trim() : "";
+  if (!t) t = lastSelText;
   if (!t) { alert("请先在页面上选中要引用的文字，再点“引用”"); return; }
   if (t.length > 2000) t = t.slice(0, 2000) + "…";
   quotes.push(t);
+  lastSelText = "";
   if (sel && sel.removeAllRanges) sel.removeAllRanges();
   renderQuotes();
 };
