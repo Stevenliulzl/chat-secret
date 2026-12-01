@@ -188,10 +188,16 @@ let convId = localStorage.getItem("wl_convId") || null;
 function setConvId(id) { convId = id || null; try { id ? localStorage.setItem("wl_convId", id) : localStorage.removeItem("wl_convId"); } catch {} }
 
 async function apiPost(path, payload) {
-  const r = await fetch(base + path, {
+  const doFetch = () => fetch(base + path, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ password, ...payload }), signal: AbortSignal.timeout(120000),
   });
+  let r;
+  try { r = await doFetch(); }
+  catch (e) {
+    // 隧道可能换了地址：重新解析并登录后重试一次
+    if (await refreshBase()) r = await doFetch(); else throw e;
+  }
   if (!r.ok) throw new Error("HTTP " + r.status);
   return r.json();
 }
