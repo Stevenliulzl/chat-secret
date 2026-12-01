@@ -96,11 +96,25 @@ const $ = (id) => document.getElementById(id);
 const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 let base = "";        // 当前隧道的根地址
 let password = localStorage.getItem("wl_pw") || "";
-let history = JSON.parse(localStorage.getItem("wl_history") || "[]");
+let history = (() => { try { return JSON.parse(localStorage.getItem("wl_history") || "[]"); } catch { return []; } })();
 let busy = false;
 
 function setMsg(t) { $("msg").textContent = t || ""; }
-function save() { localStorage.setItem("wl_history", JSON.stringify(history)); }
+function save() {
+  // 本地缓存只存“轻量版”：图片/文件的 base64 太大，直接塞进 localStorage 会超出约 5MB 配额而报错，
+  // 导致点发送时卡住没反应。这里把大块内容换成文字占位，完整内容仍保留在内存和中转服务器记录里。
+  try {
+    const light = history.map((m) => {
+      if (typeof m.content === "string") return m;
+      const content = m.content.map((b) =>
+        (b.type === "image") ? { type: "text", text: "🖼 [图片]" }
+        : (b.type === "document") ? { type: "text", text: "📄 [文件]" }
+        : b);
+      return { role: m.role, content };
+    });
+    localStorage.setItem("wl_history", JSON.stringify(light));
+  } catch {}
+}
 
 async function fetchJson(url) {
   const r = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(8000) });
