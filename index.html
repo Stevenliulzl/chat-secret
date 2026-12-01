@@ -578,9 +578,9 @@ document.addEventListener("selectionchange", () => {
   if (rect && (rect.width || rect.height)) {
     const bw = b.offsetWidth || 76, bh = b.offsetHeight || 30;
     let left = rect.left + rect.width / 2 - bw / 2;
-    let top = rect.top - bh - 8;
+    let top = rect.bottom + 8;                       // 默认放在文字下方，避免与上方内容冲突
     left = Math.max(8, Math.min(left, window.innerWidth - bw - 8));
-    if (top < 8) top = rect.bottom + 8;
+    if (top + bh > window.innerHeight - 8) top = rect.top - bh - 8;   // 下方放不下才改放到上方
     b.style.left = left + "px"; b.style.top = top + "px";
   }
 });
@@ -637,10 +637,26 @@ $("list").addEventListener("scroll", () => {
 function showBusy(t) { $("busyText").textContent = t || "加载中…"; $("busy").hidden = false; }
 function hideBusy() { $("busy").hidden = true; }
 
+// 历史里的联网搜索结果块带有 encrypted_content，重发会被中转拒绝（400 Invalid encrypted_content in search_result block）。
+// 发送前剥掉这些服务端工具块，只保留文本/图片/文件，避免下一轮报错。
+function sanitizeHistory(messages) {
+  const STRIP = new Set(["server_tool_use", "web_search_tool_result", "web_fetch_tool_result", "search_result", "tool_result", "tool_use"]);
+  return messages.map((m) => {
+    if (!m || !Array.isArray(m.content)) return m;
+    const kept = m.content.filter((b) => {
+      if (!b || typeof b !== "object") return true;
+      if (STRIP.has(b.type)) return false;
+      if (Object.prototype.hasOwnProperty.call(b, "encrypted_content")) return false;
+      return true;
+    });
+    if (!kept.length) return { role: m.role, content: m.role === "assistant" ? "（此前进行了联网搜索）" : "" };
+    return { role: m.role, content: kept };
+  });
+}
 async function sendOnce(messages) {
   const r = await fetch(base + "/api/chat", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ password, messages }),
+    body: JSON.stringify({ password, messages: sanitizeHistory(messages) }),
     signal: AbortSignal.timeout(300000), // 大图上传可能较慢，给 5 分钟
   });
   if (r.status === 401) throw new Error("密码失效");
