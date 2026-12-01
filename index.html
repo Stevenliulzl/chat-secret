@@ -321,8 +321,8 @@ function renderMd(src) {
       html += `<h${l}>${inlineMd(m[2])}</h${l}>`; i++; continue;
     }
     if (/^(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { html += "<hr>"; i++; continue; } // 分隔线
-    if (/^>\s?/.test(line)) {                       // 引用
-      const q = []; while (i < lines.length && /^>\s?/.test(lines[i])) { q.push(lines[i].replace(/^>\s?/, "")); i++; }
+    if (/^(?:>|&gt;)\s?/.test(line)) {                       // 引用
+      const q = []; while (i < lines.length && /^(?:>|&gt;)\s?/.test(lines[i])) { q.push(lines[i].replace(/^(?:>|&gt;)\s?/, "")); i++; }
       html += `<blockquote>${inlineMd(q.join("<br>"))}</blockquote>`; continue;
     }
     if (line.includes("|") && i + 1 < lines.length && lines[i + 1].includes("-") && /^\s*\|?[\s:|-]+\|?\s*$/.test(lines[i + 1])) { // 表格
@@ -345,7 +345,7 @@ function renderMd(src) {
     if (/^\s*$/.test(line)) { i++; continue; }       // 空行
     const para = [];                                 // 普通段落
     while (i < lines.length && !/^\s*$/.test(lines[i]) && !/^```/.test(lines[i]) && !/^#{1,4}\s/.test(lines[i])
-      && !/^\s*[-*+]\s+/.test(lines[i]) && !/^\s*\d+\.\s+/.test(lines[i]) && !/^>\s?/.test(lines[i])) { para.push(lines[i]); i++; }
+      && !/^\s*[-*+]\s+/.test(lines[i]) && !/^\s*\d+\.\s+/.test(lines[i]) && !/^(?:>|&gt;)\s?/.test(lines[i])) { para.push(lines[i]); i++; }
     html += `<p>${inlineMd(para.join("<br>"))}</p>`;
   }
   return html;
