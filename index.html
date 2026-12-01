@@ -20,13 +20,17 @@
   .assistant { align-self:flex-start; background:var(--card); border:1px solid var(--line); border-bottom-left-radius:4px; }
   .err { align-self:center; color:#b3261e; font-size:14px; text-align:center; }
   .hint { color:var(--muted); text-align:center; margin-top:30vh; }
-  form { display:flex; flex-direction:column; gap:8px; padding:10px 12px calc(10px + env(safe-area-inset-bottom)); border-top:1px solid var(--line); background:var(--bg); }
+  form { display:flex; flex-direction:column; gap:8px; padding:10px 12px calc(46px + env(safe-area-inset-bottom)); border-top:1px solid var(--line); background:var(--bg); }
   textarea { width:100%; resize:none; max-height:160px; padding:10px 12px; border:1px solid var(--line); border-radius:12px; font:inherit; background:#fff; }
-  .inputRow { display:flex; align-items:center; gap:8px; }
+  .inputRow { display:flex; align-items:center; gap:8px; position:relative; }
   .inputRow #send { margin-left:auto; }
   form button { border:0; border-radius:12px; padding:9px 16px; background:var(--accent); color:#fff; font-size:15px; }
   form button:disabled { opacity:.5; }
-  #attachBtn, #quoteBtn { background:#fff; color:var(--ink); border:1px solid var(--line); border-radius:12px; padding:9px 12px; font-size:15px; }
+  #attachBtn { background:#fff; color:var(--ink); border:1px solid var(--line); border-radius:12px; padding:9px 12px; font-size:15px; }
+  /* 引用：悬浮在输入框下方、紧贴页面最底部、居中 */
+  #quoteBtn { position:fixed; left:50%; bottom:calc(8px + env(safe-area-inset-bottom)); transform:translateX(-50%);
+    background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:20px; padding:8px 18px;
+    font-size:14px; white-space:nowrap; box-shadow:0 3px 12px rgba(0,0,0,.18); z-index:45; }
   /* 引用预览 */
   #quoteBar { display:flex; flex-wrap:wrap; gap:8px; padding:8px 12px 0; }
   #quoteBar:empty { display:none; }
