@@ -8,9 +8,10 @@
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
 <meta name="apple-mobile-web-app-title" content="Claude" />
-<link rel="manifest" href="manifest.json" />
-<link rel="icon" type="image/svg+xml" href="icon.svg" />
-<link rel="apple-touch-icon" href="icon.svg" />
+<link rel="manifest" href="manifest.json?v=2" />
+<link rel="icon" type="image/svg+xml" href="icon.svg?v=2" />
+<link rel="icon" type="image/png" sizes="180x180" href="icon-180.png?v=2" />
+<link rel="apple-touch-icon" sizes="180x180" href="icon-180.png?v=2" />
 <title>聊天</title>
 <style>
   :root {
@@ -3279,23 +3280,45 @@ function exportConversationMarkdown() {
 $("exportMdDrawerBtn").onclick = () => { exportConversationMarkdown(); closeDrawer(); };
 $("exportMdTocBtn").onclick = () => { exportConversationMarkdown(); };
 
-// —— V3 功能 5：免费原生语音输入（Web Speech API）——
-let speechRec = null, speechActive = false, speechBaseVal = "";
-$("voiceBtn").onclick = () => {
+// —— V3 功能 5：免费原生语音输入（方案 A 加固：兼容 iOS/Alook 预拉起麦克风权限 + 显式错误诊断）——
+let speechRec = null, speechActive = false, speechBaseVal = "", micPreGranted = false;
+const isIOSDevice = /iP(hone|ad|od)/i.test(navigator.userAgent || "")
+  || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+function mapSpeechError(code) {
+  const map = {
+    "not-allowed": "未获得麦克风或语音识别权限，请在浏览器设置中允许本网站访问麦克风",
+    "service-not-allowed": "当前浏览器内核（如 Alook/WKWebView）未开放系统语音识别引擎，建议在 Safari 打开或使用手机键盘自带的 🎤 听写，也可升级为后端录音转写",
+    "audio-capture": "未能捕获到麦克风音频，请检查麦克风是否被其他应用占用",
+    "network": "浏览器语音识别服务网络异常，请检查网络后重试",
+    "no-speech": "没有检测到说话声音，请靠近麦克风后再试",
+    "aborted": "语音输入已取消",
+    "language-not-supported": "当前设备未启用中文语音识别语言包",
+  };
+  return (map[code] || ("语音识别出错：" + (code || "未知原因"))) + (code ? ` [${code}]` : "");
+}
+
+function startSpeechRecognitionNow() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) { alert("当前浏览器不支持原生语音识别，建议使用 Chrome、Edge 或 Safari 最新版"); return; }
-  if (speechActive && speechRec) {
-    try { speechRec.stop(); } catch {}
-    return;
+  if (!SR) {
+    alert("当前浏览器不支持原生 Web Speech 语音识别（建议在 Safari/Chrome 打开，或通知我为你启用全平台录音转写方案）");
+    return false;
   }
   const rec = new SR();
   rec.lang = "zh-CN";
-  rec.continuous = true;
+  // iOS WebKit 不支持 continuous=true（容易直接触发失败），仅在非 iOS 开启连续识别
+  rec.continuous = !isIOSDevice;
   rec.interimResults = true;
   speechRec = rec;
   speechBaseVal = $("input").value;
   if (speechBaseVal && !/\s$/.test(speechBaseVal)) speechBaseVal += " ";
-  rec.onstart = () => { speechActive = true; $("voiceBtn").classList.add("recording"); $("voiceBtn").title = "点击停止语音输入"; };
+
+  let handledErr = false;
+  rec.onstart = () => {
+    speechActive = true;
+    $("voiceBtn").classList.add("recording");
+    $("voiceBtn").title = "点击停止语音输入";
+  };
   rec.onresult = (ev) => {
     let transcript = "";
     for (let i = 0; i < ev.results.length; i++) transcript += ev.results[i][0].transcript;
@@ -3306,14 +3329,63 @@ $("voiceBtn").onclick = () => {
     updateSendBtn();
   };
   rec.onerror = (ev) => {
-    if (ev.error === "not-allowed") alert("麦克风权限未开启，请在浏览器地址栏允许麦克风权限");
+    handledErr = true;
+    speechActive = false;
+    $("voiceBtn").classList.remove("recording");
+    $("voiceBtn").title = "语音输入（浏览器原生免费识别）";
+    const code = ev && ev.error ? ev.error : "";
+    if (code === "aborted") return;
+    alert(mapSpeechError(code));
   };
   rec.onend = () => {
     speechActive = false;
     $("voiceBtn").classList.remove("recording");
     $("voiceBtn").title = "语音输入（浏览器原生免费识别）";
   };
-  try { rec.start(); } catch {}
+  try {
+    rec.start();
+    return true;
+  } catch (err) {
+    if (!handledErr) {
+      alert("无法启动语音识别：" + (err && err.message ? err.message : String(err)));
+    }
+    return false;
+  }
+}
+
+$("voiceBtn").onclick = async () => {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    alert("当前浏览器不支持原生语音识别（Alook/WKWebView 若需语音，可切换 Safari 或启用录音转写方案）");
+    return;
+  }
+  if (speechActive && speechRec) {
+    try { speechRec.stop(); } catch {}
+    return;
+  }
+  // iOS / 第三方浏览器（如 Alook）首次点击时，先调用 getUserMedia 主动触发系统麦克风权限弹窗
+  if (isIOSDevice && !micPreGranted && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((tr) => tr.stop());
+      micPreGranted = true;
+    } catch (err) {
+      const name = err && err.name ? err.name : "";
+      if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+        alert("麦克风权限被拒绝，请在手机设置或浏览器权限中允许访问麦克风 [" + name + "]");
+      } else {
+        alert("申请麦克风权限失败：" + (err && err.message ? err.message : name || "未知错误"));
+      }
+      return;
+    }
+    // 拿到权限后立即尝试启动；若 WebKit 因异步导致手势失效则友好提示再点一次即可同步启动
+    const ok = startSpeechRecognitionNow();
+    if (!ok) {
+      alert("麦克风权限已授权，请再点一次 🎤 开始说话");
+    }
+    return;
+  }
+  startSpeechRecognitionNow();
 };
 
 document.addEventListener("keydown", (e) => {
