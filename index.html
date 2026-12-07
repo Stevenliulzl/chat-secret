@@ -2818,23 +2818,31 @@ $("list").addEventListener("scroll", () => {
 function showBusy(t) { $("busyText").textContent = t || "加载中…"; $("busy").hidden = false; }
 function hideBusy() { $("busy").hidden = true; }
 
-// 发送给 API 前规范化消息：只保留当前活跃版本内容，剥离服务端搜索工具块与前端自定义字段
+// 发送给 API 前采用严格白名单规范化消息：只保留当前活跃版本的纯净 text / image / document，
+// 彻底剥离 text.citations（含 encrypted_index）、历史 thinking 签名块与服务端工具块
 function sanitizeHistory(messages) {
-  const STRIP = new Set(["server_tool_use", "web_search_tool_result", "web_fetch_tool_result", "search_result", "tool_result", "tool_use"]);
   return messages.filter(Boolean).map((m) => {
     let rawContent = m.content;
     if (m.role === "assistant" && Array.isArray(m.versions) && m.versions.length) {
       rawContent = m.versions[getActiveVersionIdx(m)].content;
     }
     if (!Array.isArray(rawContent)) {
-      return { role: m.role, content: typeof rawContent === "string" ? rawContent : "" };
+      const text = typeof rawContent === "string" ? rawContent : "";
+      return { role: m.role, content: text || (m.role === "assistant" ? "（此前进行了联网搜索）" : "") };
     }
-    const kept = rawContent.filter((b) => {
-      if (!b || typeof b !== "object") return true;
-      if (STRIP.has(b.type)) return false;
-      if (Object.prototype.hasOwnProperty.call(b, "encrypted_content")) return false;
-      return true;
-    });
+    const kept = [];
+    for (const b of rawContent) {
+      if (!b || typeof b !== "object") continue;
+      if (b.type === "text" && typeof b.text === "string" && b.text.length > 0) {
+        const prev = kept[kept.length - 1];
+        if (prev && prev.type === "text") prev.text += b.text;
+        else kept.push({ type: "text", text: b.text });
+      } else if (b.type === "image" && b.source) {
+        kept.push({ type: "image", source: b.source });
+      } else if (b.type === "document" && b.source) {
+        kept.push({ type: "document", source: b.source });
+      }
+    }
     if (!kept.length) return { role: m.role, content: m.role === "assistant" ? "（此前进行了联网搜索）" : "" };
     return { role: m.role, content: kept };
   });
