@@ -1121,8 +1121,86 @@ async function connect(pw, { signal, onStatus } = {}) {
 let convId = lsGet("convId", "") || null;
 function setConvId(id) { convId = id || null; if (id) lsSet("convId", id); else lsRemove("convId"); }
 
+// 只读接口（/api/convs、/api/conv/get）采用 3 路 2 并发错峰竞速，显著降低晚高峰丢包导致的加载失败
+async function apiPostReadHedged(path, payload, singleTimeoutMs) {
+  const MAX_ATTEMPTS = 3;
+  const MAX_CONCURRENCY = 2;
+  const TOTAL_BUDGET = Math.max(singleTimeoutMs + 8000, 22000);
+  const bodyStr = JSON.stringify({ password, ...payload });
+
+  return new Promise((resolve, reject) => {
+    let settled = false, launched = 0, finished = 0, inFlight = 0;
+    let lastErr = new Error("网络连接失败");
+    const ctrls = new Set(), timers = new Set();
+
+    const cleanup = () => {
+      timers.forEach((t) => clearTimeout(t));
+      timers.clear();
+      ctrls.forEach((c) => { try { c.abort(); } catch {} });
+      ctrls.clear();
+    };
+    const doneOk = (data) => {
+      if (settled) return;
+      settled = true; cleanup();
+      setConnState("online", "在线");
+      resolve(data);
+    };
+    const doneErr = (err) => {
+      if (settled) return;
+      settled = true; cleanup();
+      reject(err || lastErr);
+    };
+    const addT = (fn, ms) => { const t = setTimeout(() => { timers.delete(t); fn(); }, ms); timers.add(t); };
+    addT(() => doneErr(lastErr), TOTAL_BUDGET);
+
+    const launch = () => {
+      if (settled || launched >= MAX_ATTEMPTS || inFlight >= MAX_CONCURRENCY) return;
+      launched++; inFlight++;
+      const c = new AbortController();
+      ctrls.add(c);
+      requestJSON(base + path, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=UTF-8" },
+        body: bodyStr,
+      }, singleTimeoutMs, c.signal).then((res) => {
+        ctrls.delete(c); inFlight--; finished++;
+        if (settled) return;
+        if (res.ok && res.data !== null) return doneOk(res.data);
+        if (res.status === 401 || res.status === 400 || res.status === 404) return doneErr(new Error("HTTP " + res.status));
+        lastErr = new Error("HTTP " + res.status);
+        if (finished >= MAX_ATTEMPTS) return doneErr(lastErr);
+        if (launched < MAX_ATTEMPTS && inFlight < MAX_CONCURRENCY) addT(launch, 400);
+      }).catch((e) => {
+        ctrls.delete(c); inFlight--; finished++;
+        if (settled) return;
+        lastErr = e || lastErr;
+        if (finished >= MAX_ATTEMPTS) return doneErr(lastErr);
+        if (launched < MAX_ATTEMPTS && inFlight < MAX_CONCURRENCY) addT(launch, 400);
+      });
+    };
+
+    launch();
+    addT(() => { if (!settled && launched < 2) launch(); }, 2500);
+    addT(() => { if (!settled && launched < 3) launch(); }, 8000);
+  });
+}
+
 async function apiPost(path, payload) {
+  const isReadOnly = (path === "/api/convs" || path === "/api/conv/get");
   const timeoutMs = (path === "/api/conv/save" || path === "/api/conv/get") ? 25000 : 14000;
+  if (isReadOnly) {
+    try {
+      return await apiPostReadHedged(path, payload, timeoutMs);
+    } catch (e) {
+      if (e && /^HTTP 4/.test(e.message)) throw e;
+      setConnState("reconnecting", "重连中");
+      if (await refreshBaseOnce()) {
+        return await apiPostReadHedged(path, payload, timeoutMs);
+      }
+      setConnState("offline", "已断开");
+      throw e || new Error("网络连接失败");
+    }
+  }
   const doFetch = () => requestJSON(base + path, {
     method: "POST",
     headers: { "Content-Type": "text/plain;charset=UTF-8" },
@@ -1159,10 +1237,17 @@ async function apiPost(path, payload) {
 }
 let convListLoadedOnce = false;
 let convListSeq = 0;
-async function loadConvList() {
-  const mySeq = ++convListSeq;
+let convListInFlightQ = null;
+async function loadConvList(opts = {}) {
   const q = ($("convSearch") ? $("convSearch").value : "").trim();
+  // 如果同关键词正在拉取且非强制刷新，不重复打断当前竞速请求
+  if (!opts.force && convListInFlightQ !== null && convListInFlightQ === q) return;
+  const mySeq = ++convListSeq;
+  convListInFlightQ = q;
   const box = $("convlist");
+  if (!convListLoadedOnce && box && !box.querySelector(".conv")) {
+    box.innerHTML = `<div class="empty">正在加载历史记录…</div>`;
+  }
   let list;
   try {
     list = await apiPost("/api/convs", q ? { q } : {});
@@ -1171,16 +1256,32 @@ async function loadConvList() {
     convListLoadedOnce = true;
   } catch {
     if (mySeq !== convListSeq) return;
-    if (!convListLoadedOnce || !box.children.length) {
+    if (!convListLoadedOnce || !box.querySelector(".conv")) {
       box.innerHTML = `<div class="empty" style="cursor:pointer" id="retryConvList">记录加载失败（公网波动），点此重试</div>`;
       const btn = $("retryConvList");
-      if (btn) btn.onclick = () => loadConvList();
+      if (btn) btn.onclick = () => loadConvList({ force: true });
     }
     return;
+  } finally {
+    if (mySeq === convListSeq) convListInFlightQ = null;
   }
   if (!list.length) {
     box.innerHTML = `<div class="empty">${q ? "没有匹配的聊天记录" : "还没有记录"}</div>`;
     return;
+  }
+  // 首次登录未打开任何对话时，在空白主屏底部温和提示“共 N 条历史记录”，方便一键查看或打开最近一条
+  if (!q && !history.length && !convId) {
+    const hint = document.querySelector("#list .hint");
+    if (hint && !hint.querySelector(".hist-quick")) {
+      const tip = document.createElement("div");
+      tip.className = "hist-quick";
+      tip.style.cssText = "margin-top:14px;font-size:13px;color:var(--muted);";
+      tip.innerHTML = `已有 <b>${list.length}</b> 条历史记录 · <a href="javascript:void(0)" style="color:var(--accent);text-decoration:none">查看记录</a> / <a href="javascript:void(0)" style="color:var(--accent);text-decoration:none">继续最近一条</a>`;
+      const links = tip.querySelectorAll("a");
+      if (links[0]) links[0].onclick = () => openDrawer();
+      if (links[1]) links[1].onclick = () => openConv(list[0].id);
+      hint.appendChild(tip);
+    }
   }
   box.innerHTML = "";
   for (const c of list) {
@@ -1217,7 +1318,7 @@ async function loadConvList() {
   }
 }
 async function togglePinConv(id, pinned) {
-  try { await apiPost("/api/conv/pin", { id, pinned }); loadConvList(); }
+  try { await apiPost("/api/conv/pin", { id, pinned }); loadConvList({ force: true }); }
   catch (e) { alert("置顶操作失败：" + e.message); }
 }
 async function renameConv(id, oldTitle) {
@@ -1225,7 +1326,7 @@ async function renameConv(id, oldTitle) {
   if (next === null) return;
   const trimmed = next.trim();
   if (!trimmed) return;
-  try { await apiPost("/api/conv/rename", { id, title: trimmed }); loadConvList(); }
+  try { await apiPost("/api/conv/rename", { id, title: trimmed }); loadConvList({ force: true }); }
   catch (e) { alert("重命名失败：" + e.message); }
 }
 async function openConv(id) {
@@ -1235,7 +1336,7 @@ async function openConv(id) {
     setConvId(c.id);
     history = Array.isArray(c.messages) ? c.messages : [];
     save(); render();
-    closeDrawer(); loadConvList();
+    closeDrawer(); loadConvList({ force: true });
   } catch (e) { alert("打开记录失败：" + e.message); }
   finally { hideBusy(); }
 }
@@ -1244,14 +1345,14 @@ async function saveConv() {
   try {
     const c = await apiPost("/api/conv/save", { id: convId, title: "", messages: history });
     setConvId(c.id);
-    loadConvList();
+    loadConvList({ force: true });
   } catch {}
 }
 async function delConv(id) {
   if (!confirm("删除这条记录？")) return;
   try { await apiPost("/api/conv/delete", { id }); } catch {}
   if (id === convId) { setConvId(null); history = []; save(); render(); }
-  loadConvList();
+  loadConvList({ force: true });
 }
 function openDrawer() { $("mask").classList.add("open"); $("drawer").classList.add("open"); loadConvList(); }
 function closeDrawer() { $("mask").classList.remove("open"); $("drawer").classList.remove("open"); }
