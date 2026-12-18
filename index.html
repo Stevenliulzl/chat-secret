@@ -677,9 +677,42 @@
 const OWNER = "Stevenliulzl", REPO = "chat-secret";
 const $ = (id) => document.getElementById(id);
 const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
-let base = "";        // 当前隧道的根地址
-let password = localStorage.getItem("wl_pw") || "";
-let history = (() => { try { return JSON.parse(localStorage.getItem("wl_history") || "[]"); } catch { return []; } })();
+function setMsg(t) { const el = $("msg"); if (el) el.textContent = t || ""; }
+
+// 尽早注册全局异常捕获，避免初始化阶段静默失败
+window.addEventListener("error", (e) => setMsg("页面错误：" + (e && e.message ? e.message : "未知异常")));
+window.addEventListener("unhandledrejection", (e) => {
+  const reason = e && e.reason;
+  if (reason && (reason.name === "AbortError" || reason.message === "timeout")) return;
+  console.warn("未捕获异步异常:", reason);
+});
+
+// 按 REPO 命名空间严格隔离主版(chat-link)与私密版(chat-secret)的 localStorage，且所有读写带降级保护
+const storageKey = (name) => `wl:${REPO}:${name}`;
+let storageWritable = true;
+function lsGet(name, fallback = "", legacyKey = "") {
+  try {
+    const v = localStorage.getItem(storageKey(name));
+    if (v !== null) return v;
+    if (legacyKey) {
+      const old = localStorage.getItem(legacyKey);
+      if (old !== null) return old;
+    }
+  } catch { storageWritable = false; }
+  return fallback;
+}
+function lsSet(name, val) {
+  try { localStorage.setItem(storageKey(name), val); return true; }
+  catch { storageWritable = false; return false; }
+}
+function lsRemove(name) {
+  try { localStorage.removeItem(storageKey(name)); } catch {}
+}
+
+let base = "";        // 当前已验证成功的根地址
+let endpointsCache = [];
+let password = lsGet("pw", "");
+let history = (() => { try { return JSON.parse(lsGet("history", "[]") || "[]"); } catch { return []; } })();
 let busy = false;
 let currentAbort = null;
 let stickToBottom = true;
@@ -689,10 +722,10 @@ let lastShareContext = null; // 记录最近一次存图内容，供预览窗内
 // —— 存图偏好（持久化）——
 const sharePrefs = (() => {
   const def = { theme: "warm", autoSplit: true, onlyAnswer: false, showTime: true, showFooter: true, customTitle: "" };
-  try { return Object.assign(def, JSON.parse(localStorage.getItem("wl_share_prefs") || "{}")); } catch { return def; }
+  try { return Object.assign(def, JSON.parse(lsGet("share_prefs", "{}", "wl_share_prefs") || "{}")); } catch { return def; }
 })();
 function saveSharePrefs() {
-  try { localStorage.setItem("wl_share_prefs", JSON.stringify(sharePrefs)); } catch {}
+  lsSet("share_prefs", JSON.stringify(sharePrefs));
 }
 
 // —— 时间戳格式化 ——
@@ -750,36 +783,82 @@ function setConnState(state, text) {
   if (state) badge.classList.add(state);
   $("connText").textContent = text || (state === "online" ? "在线" : state === "reconnecting" ? "重连中" : "离线");
 }
-function fetchWithTimeout(url, opts, ms) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(new Error("timeout")), ms);
-  const merged = Object.assign({}, opts || {}, { signal: ctrl.signal });
-  return fetch(url, merged).finally(() => clearTimeout(timer));
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms, signal) => new Promise((resolve) => {
+  if (signal && signal.aborted) return resolve();
+  let t = null;
+  const onAbort = () => { if (t) clearTimeout(t); resolve(); };
+  t = setTimeout(() => {
+    if (signal) signal.removeEventListener("abort", onAbort);
+    resolve();
+  }, ms);
+  if (signal) signal.addEventListener("abort", onAbort, { once: true });
+});
 
+// 覆盖完整响应头 + JSON 正文读取的超时封装（兼容旧版 Safari / Alook）
+async function requestJSON(url, opts, ms, outerSignal) {
+  const ctrl = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch {} }, ms);
+  const onOuterAbort = () => { try { ctrl.abort(); } catch {} };
+  if (outerSignal) {
+    if (outerSignal.aborted) { clearTimeout(timer); const e = new Error("aborted"); e.name = "AbortError"; throw e; }
+    outerSignal.addEventListener("abort", onOuterAbort, { once: true });
+  }
+  try {
+    const merged = Object.assign({}, opts || {}, { signal: ctrl.signal });
+    const r = await fetch(url, merged);
+    const text = await r.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch {}
+    return { ok: r.ok, status: r.status, data, text, headers: r.headers };
+  } catch (err) {
+    if (timedOut) {
+      const te = new Error("timeout");
+      te.name = "TimeoutError";
+      throw te;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (outerSignal) outerSignal.removeEventListener("abort", onOuterAbort);
+  }
+}
+
+let pingInFlight = false;
+let refreshJob = null;
 async function pingHealth(autoHeal) {
   if (!base) { setConnState("offline", "未连接"); return false; }
-  for (let i = 0; i < 2; i++) {
-    try {
-      const r = await fetchWithTimeout(base + "/api/ping?t=" + Date.now(), { cache: "no-store" }, 7000);
-      if (r.ok) { setConnState("online", "在线"); return true; }
-    } catch {}
-    if (i === 0) await sleep(400);
+  if (pingInFlight) return true;
+  pingInFlight = true;
+  try {
+    for (let i = 0; i < 2; i++) {
+      try {
+        const res = await requestJSON(base + "/api/ping?t=" + Date.now(), { cache: "no-store" }, 9000);
+        if (res.ok && res.data && res.data.ok === true) { setConnState("online", "在线"); return true; }
+      } catch {}
+      if (i === 0) await sleep(500);
+    }
+    if (autoHeal && password) {
+      setConnState("reconnecting", "重连中");
+      if (await refreshBaseOnce()) { setConnState("online", "在线"); return true; }
+    }
+    setConnState("offline", "已断开");
+    return false;
+  } finally {
+    pingInFlight = false;
   }
-  if (autoHeal && password) {
-    setConnState("reconnecting", "重连中");
-    if (await refreshBase()) { setConnState("online", "在线"); return true; }
-  }
-  setConnState("offline", "已断开");
-  return false;
 }
 $("connBadge").onclick = () => pingHealth(true);
 setInterval(() => {
   if ($("app").style.visibility === "visible" && !document.hidden && !busy) pingHealth(true);
 }, 45000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && $("app").style.visibility === "visible" && !busy) pingHealth(false);
+});
+window.addEventListener("pageshow", (e) => {
+  if (e && e.persisted && $("app").style.visibility === "visible" && !busy) pingHealth(false);
+});
 
-function setMsg(t) { $("msg").textContent = t || ""; }
 function stripHeavyContent(c) {
   if (typeof c === "string") return c;
   if (!Array.isArray(c)) return c;
@@ -789,7 +868,7 @@ function stripHeavyContent(c) {
     : b);
 }
 function save() {
-  // 本地缓存只存轻量版（避免图片 base64 撑爆 localStorage 5MB 配额），完整内容保存在内存和服务端分片文件里
+  // 本地缓存只存轻量版（按 REPO 隔离，避免跨版本泄露与撑爆 5MB 配额）
   try {
     const light = history.map((m) => {
       const copy = { role: m.role, content: stripHeavyContent(m.content) };
@@ -801,120 +880,304 @@ function save() {
       }
       return copy;
     });
-    localStorage.setItem("wl_history", JSON.stringify(light));
+    lsSet("history", JSON.stringify(light));
   } catch {}
 }
 
-async function fetchJson(url, ms = 6000) {
-  const r = await fetchWithTimeout(url, { cache: "no-store" }, ms);
-  if (!r.ok) throw new Error("HTTP " + r.status);
-  return r.json();
+function isValidLinkPayload(obj) {
+  if (!obj || typeof obj !== "object") return false;
+  if (obj.ct) return !!(obj.salt && obj.iv && Number(obj.iter) > 0);
+  return typeof obj.updated === "string";
 }
-async function loadLink() {
+async function fetchLinkSource(url, ms, outerSignal) {
+  const res = await requestJSON(url, { cache: "no-store" }, ms, outerSignal);
+  if (!res.ok || !isValidLinkPayload(res.data)) throw new Error("invalid link.json");
+  return res.data;
+}
+// 双源最快有效竞速：任一先返回即给另一源 350ms 比较窗口，保留备用以便部署差错回退
+async function loadLink(outerSignal) {
   const ts = Date.now();
-  const localP = fetchJson(`link.json?t=${ts}`, 6000);
-  const rawP = fetchJson(`https://raw.githubusercontent.com/${OWNER}/${REPO}/main/link.json?t=${ts}`, 3000);
-  // 同源 link.json 优先秒开，仅给 raw 源 400ms 竞争最新时间，避免国内直连时被 raw 源卡满 8 秒
-  try {
-    const localData = await localP;
-    const rawData = await Promise.race([rawP.catch(() => null), sleep(400).then(() => null)]);
-    if (rawData && String(rawData.updated || "") > String(localData.updated || "")) return rawData;
-    return localData;
-  } catch {
-    try { return await rawP; }
-    catch { throw new Error("读取不到服务信息，请检查网络"); }
-  }
+  const pLocal = fetchLinkSource(`link.json?t=${ts}`, 8000, outerSignal).then((v) => ({ ok: true, v }), () => ({ ok: false, v: null }));
+  const pRaw = fetchLinkSource(`https://raw.githubusercontent.com/${OWNER}/${REPO}/main/link.json?t=${ts}`, 5000, outerSignal).then((v) => ({ ok: true, v }), () => ({ ok: false, v: null }));
+
+  let first = null;
+  let second = null;
+  const bothDone = new Promise((resolve) => {
+    let finished = 0;
+    const onDone = (tag, res) => {
+      finished++;
+      if (res.ok && !first) {
+        first = res.v;
+        // 拿到首个有效结果后，最多等 350ms 看看另一源是否有更新版本
+        setTimeout(() => resolve(), 350);
+      } else if (res.ok) {
+        second = res.v;
+      }
+      if (finished >= 2) resolve();
+    };
+    pLocal.then((r) => onDone("local", r));
+    pRaw.then((r) => onDone("raw", r));
+  });
+  await bothDone;
+  if (!first) throw new Error("读取不到服务信息，请检查网络");
+  const candidates = second ? [first, second] : [first];
+  candidates.sort((a, b) => String(b.updated || "").localeCompare(String(a.updated || "")));
+  return { primary: candidates[0], backup: candidates[1] || null };
 }
-async function decryptUrl(data, pw) {
+
+function parseEndpoints(plain) {
+  const trimmed = String(plain || "").trim();
+  // 兼容现有纯 HTTPS URL 格式；新版多线路 JSON 强制校验 app === REPO 防串版
+  if (/^https:\/\//i.test(trimmed)) {
+    return [{ id: "primary", url: trimmed.replace(/\/+$/, "") }];
+  }
+  const cfg = JSON.parse(trimmed);
+  if (!cfg || cfg.app !== REPO) throw new Error("APP_MISMATCH");
+  const eps = Array.isArray(cfg.endpoints) ? cfg.endpoints : [];
+  const valid = eps
+    .filter((e) => e && typeof e.url === "string" && /^https:\/\//i.test(e.url.trim()))
+    .map((e, idx) => ({ id: String(e.id || `ep${idx}`), url: e.url.trim().replace(/\/+$/, "") }));
+  if (!valid.length) throw new Error("EMPTY_ENDPOINTS");
+  return valid;
+}
+
+async function decryptEndpoints(data, pw) {
+  if (!window.crypto || !crypto.subtle) {
+    const err = new Error("当前浏览器不支持 Web Crypto 安全解密，请使用 Safari 或 Chrome 打开");
+    err.code = "NO_CRYPTO";
+    throw err;
+  }
   const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveKey"]);
   const key = await crypto.subtle.deriveKey(
     { name: "PBKDF2", salt: b64(data.salt), iterations: data.iter, hash: "SHA-256" },
     k, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
   const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64(data.iv) }, key, b64(data.ct));
-  return new TextDecoder().decode(plain).replace(/\/$/, "");
+  return parseEndpoints(new TextDecoder().decode(plain));
 }
-// 使用 text/plain 发送 JSON 避免触发 CORS OPTIONS 预检（往返减半），自动重试抗晚高峰丢包，区分 401 与 5xx
-async function apiLogin(pw, onStatus) {
-  const MAX_TRY = 4;
-  for (let i = 1; i <= MAX_TRY; i++) {
-    if (onStatus) onStatus(i === 1 ? "正在验证服务器连接…" : `公网波动，正在第 ${i}/${MAX_TRY} 次重试…`);
-    try {
-      const r = await fetchWithTimeout(base + "/api/login", {
+
+function addPreconnect(url) {
+  try {
+    const origin = new URL(url).origin;
+    if (document.querySelector(`link[rel="preconnect"][href="${origin}"]`)) return;
+    const lk = document.createElement("link");
+    lk.rel = "preconnect";
+    lk.href = origin;
+    lk.crossOrigin = "anonymous";
+    document.head.appendChild(lk);
+  } catch {}
+}
+
+// 错峰并发竞速登录（Hedged Request）：单次超时 12s，第 2.5s 错峰发第 2 路，第 8s 补发第 3 路，总预算 22s，首胜即取消其余
+async function apiLoginHedged(endpoints, pw, onStatus, outerSignal) {
+  const prefId = lsGet("endpointId", "");
+  const ordered = endpoints.slice().sort((a, b) => (a.id === prefId ? -1 : b.id === prefId ? 1 : 0));
+  ordered.forEach((e) => addPreconnect(e.url));
+
+  const MAX_ATTEMPTS = 3;
+  const MAX_CONCURRENCY = 2;
+  const SINGLE_TIMEOUT = 12000;
+  const TOTAL_BUDGET = 22000;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let launched = 0;
+    let finished = 0;
+    let inFlight = 0;
+    let lastKind = "net";
+    const ctrls = new Set();
+    const timers = new Set();
+
+    const cleanup = () => {
+      timers.forEach((t) => clearTimeout(t));
+      timers.clear();
+      ctrls.forEach((c) => { try { c.abort(); } catch {} });
+      ctrls.clear();
+      if (outerSignal) outerSignal.removeEventListener("abort", onOuterAbort);
+    };
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+    const onOuterAbort = () => finish({ ok: false, kind: "aborted" });
+    if (outerSignal) {
+      if (outerSignal.aborted) return finish({ ok: false, kind: "aborted" });
+      outerSignal.addEventListener("abort", onOuterAbort, { once: true });
+    }
+
+    const addTimer = (fn, ms) => {
+      const t = setTimeout(() => { timers.delete(t); fn(); }, ms);
+      timers.add(t);
+    };
+    addTimer(() => finish({ ok: false, kind: lastKind }), TOTAL_BUDGET);
+
+    const launchOne = () => {
+      if (settled || launched >= MAX_ATTEMPTS || inFlight >= MAX_CONCURRENCY) return;
+      const idx = launched++;
+      const ep = ordered[idx % ordered.length];
+      inFlight++;
+      if (onStatus) {
+        if (idx === 0) onStatus("正在验证服务器连接…");
+        else if (idx === 1) onStatus("公网响应较慢，正在并发加速连接（2/3）…");
+        else onStatus("公网波动较大，正在发起第 3 路连接（3/3）…");
+      }
+      const c = new AbortController();
+      ctrls.add(c);
+      requestJSON(ep.url + "/api/login", {
         method: "POST",
         headers: { "Content-Type": "text/plain;charset=UTF-8" },
         body: JSON.stringify({ password: pw }),
-      }, i === 1 ? 6500 : 8000);
-      if (r.ok) return "ok";
-      if (r.status === 401 || r.status === 403) return "bad";
-    } catch {}
-    if (i < MAX_TRY) await sleep(500 * i);
-  }
-  return "net";
+      }, SINGLE_TIMEOUT, c.signal).then((res) => {
+        ctrls.delete(c);
+        inFlight--;
+        finished++;
+        if (settled) return;
+        if (res.status === 200 && res.data && res.data.ok === true) {
+          return finish({ ok: true, endpoint: ep });
+        }
+        if (res.status === 401) {
+          return finish({ ok: false, kind: "auth" });
+        }
+        if (res.status === 403) {
+          lastKind = "forbidden";
+        } else if (res.status === 429) {
+          lastKind = "rate_limit";
+          return finish({ ok: false, kind: "rate_limit" });
+        } else if (res.status >= 500) {
+          lastKind = "server_5xx";
+        } else {
+          lastKind = "net";
+        }
+        if (finished >= MAX_ATTEMPTS) return finish({ ok: false, kind: lastKind });
+        if (launched < MAX_ATTEMPTS && inFlight < MAX_CONCURRENCY) addTimer(launchOne, 400);
+      }).catch(() => {
+        ctrls.delete(c);
+        inFlight--;
+        finished++;
+        if (settled) return;
+        if (finished >= MAX_ATTEMPTS) return finish({ ok: false, kind: lastKind });
+        if (launched < MAX_ATTEMPTS && inFlight < MAX_CONCURRENCY) addTimer(launchOne, 400);
+      });
+    };
+
+    launchOne();
+    addTimer(() => { if (!settled && launched < 2) launchOne(); }, 2500);
+    addTimer(() => { if (!settled && launched < 3) launchOne(); }, 8000);
+  });
 }
 
-async function connect(pw) {
-  setMsg("正在读取服务地址…");
-  let data;
-  try { data = await loadLink(); } catch (e) { setMsg(e.message); return false; }
+async function connect(pw, { signal, onStatus } = {}) {
+  const report = (t) => { if (onStatus) onStatus(t); };
+  report("正在读取服务地址…");
+  let linkBundle;
+  try { linkBundle = await loadLink(signal); } catch (e) {
+    if (signal && signal.aborted) return false;
+    report(e && e.message ? e.message : "读取服务信息失败");
+    return false;
+  }
+  const data = linkBundle.primary;
   if (data.updated) $("updated").textContent = "服务更新时间：" + new Date(data.updated).toLocaleString();
-  if (!data.ct) { setMsg("聊天服务没有在运行，请开启电脑上的程序"); return false; }
-  setMsg("正在解密服务地址…");
-  let url;
-  try { url = await decryptUrl(data, pw); } catch { setMsg("密码不对"); return false; }
-  base = url;
-  const loginRes = await apiLogin(pw, (txt) => setMsg(txt));
-  if (loginRes === "bad") { setMsg("密码不对"); return false; }
-  if (loginRes !== "ok") { setMsg("公网通道暂时拥堵（已自动重试 4 次），请稍后再点一次或切换网络"); return false; }
+  if (!data.ct) { report("聊天服务没有在运行，请开启电脑上的程序"); return false; }
+
+  report("正在解密服务地址…");
+  let endpoints = null;
+  try {
+    endpoints = await decryptEndpoints(data, pw);
+  } catch (e1) {
+    if (e1 && e1.code === "NO_CRYPTO") { report(e1.message); return false; }
+    // 若双源存在部署传播时间差，尝试用备用 link.json 解密一次
+    if (linkBundle.backup && linkBundle.backup.ct) {
+      try { endpoints = await decryptEndpoints(linkBundle.backup, pw); } catch {}
+    }
+    if (!endpoints) {
+      report("密码不匹配或服务地址数据已更新，请核对后重试");
+      return false;
+    }
+  }
+  if (signal && signal.aborted) return false;
+
+  const loginRes = await apiLoginHedged(endpoints, pw, report, signal);
+  if (loginRes.kind === "aborted" || (signal && signal.aborted)) return false;
+  if (!loginRes.ok) {
+    if (loginRes.kind === "auth") report("登录密码不对，请重新输入");
+    else if (loginRes.kind === "forbidden") report("公网访问受到中间层限制（403），请切换网络后重试");
+    else if (loginRes.kind === "rate_limit") report("请求过于频繁（429），请稍等几秒再试");
+    else if (loginRes.kind === "server_5xx") report("公网隧道暂时波动（5xx），请稍后再点一次");
+    else report("当前网络直连 Cloudflare 通道拥堵（已并发尝试 3 路），建议切 4G/5G 或开启代理后重试");
+    return false;
+  }
+
+  // 仅在真正验证通过后更新全局 base 与首选线路
+  endpointsCache = endpoints;
+  base = loginRes.endpoint.url;
+  lsSet("endpointId", loginRes.endpoint.id);
   setConnState("online", "在线");
-  setMsg("");
+  report("");
   return true;
 }
 
-// —— 会话记录（搜索、置顶、重命名、删除）——
-let convId = localStorage.getItem("wl_convId") || null;
-function setConvId(id) { convId = id || null; try { id ? localStorage.setItem("wl_convId", id) : localStorage.removeItem("wl_convId"); } catch {} }
+// —— 会话记录（按 REPO 隔离）——
+let convId = lsGet("convId", "") || null;
+function setConvId(id) { convId = id || null; if (id) lsSet("convId", id); else lsRemove("convId"); }
 
 async function apiPost(path, payload) {
-  const timeoutMs = (path === "/api/conv/save" || path === "/api/conv/get") ? 45000 : 12000;
-  const doFetch = () => fetchWithTimeout(base + path, {
+  const timeoutMs = (path === "/api/conv/save" || path === "/api/conv/get") ? 25000 : 14000;
+  const doFetch = () => requestJSON(base + path, {
     method: "POST",
     headers: { "Content-Type": "text/plain;charset=UTF-8" },
     body: JSON.stringify({ password, ...payload }),
   }, timeoutMs);
   let lastErr;
-  for (let i = 1; i <= 3; i++) {
+  for (let i = 1; i <= 2; i++) {
     try {
-      const r = await doFetch();
-      if (r.ok) {
+      const res = await doFetch();
+      if (res.ok && res.data !== null) {
         setConnState("online", "在线");
-        return r.json();
+        return res.data;
       }
-      if (r.status === 401 || r.status === 400 || r.status === 404) throw new Error("HTTP " + r.status);
-      lastErr = new Error("HTTP " + r.status);
+      if (res.status === 401 || res.status === 400 || res.status === 404) throw new Error("HTTP " + res.status);
+      lastErr = new Error("HTTP " + res.status);
     } catch (e) {
       if (e && /^HTTP 4/.test(e.message)) throw e;
       lastErr = e;
     }
-    if (i < 3) {
+    if (i < 2) {
       setConnState("reconnecting", "重连中");
-      await sleep(500 * i);
+      await sleep(600);
     }
   }
   setConnState("reconnecting", "重连中");
-  if (await refreshBase()) {
-    const r = await doFetch();
-    if (!r.ok) throw new Error("HTTP " + r.status);
+  if (await refreshBaseOnce()) {
+    const res = await doFetch();
+    if (!res.ok || res.data === null) throw new Error("HTTP " + res.status);
     setConnState("online", "在线");
-    return r.json();
+    return res.data;
   }
   setConnState("offline", "已断开");
   throw lastErr || new Error("网络连接失败");
 }
+let convListLoadedOnce = false;
+let convListSeq = 0;
 async function loadConvList() {
+  const mySeq = ++convListSeq;
   const q = ($("convSearch") ? $("convSearch").value : "").trim();
-  let list = [];
-  try { list = await apiPost("/api/convs", q ? { q } : {}); } catch { list = []; }
   const box = $("convlist");
+  let list;
+  try {
+    list = await apiPost("/api/convs", q ? { q } : {});
+    if (mySeq !== convListSeq) return;
+    if (!Array.isArray(list)) throw new Error("数据格式异常");
+    convListLoadedOnce = true;
+  } catch {
+    if (mySeq !== convListSeq) return;
+    if (!convListLoadedOnce || !box.children.length) {
+      box.innerHTML = `<div class="empty" style="cursor:pointer" id="retryConvList">记录加载失败（公网波动），点此重试</div>`;
+      const btn = $("retryConvList");
+      if (btn) btn.onclick = () => loadConvList();
+    }
+    return;
+  }
   if (!list.length) {
     box.innerHTML = `<div class="empty">${q ? "没有匹配的聊天记录" : "还没有记录"}</div>`;
     return;
@@ -1002,8 +1265,11 @@ $("convSearch").addEventListener("input", () => {
 
 function enterChat(pw) {
   password = pw;
-  if ($("remember").checked) localStorage.setItem("wl_pw", pw);
-  localStorage.setItem("wl_pw", pw);
+  if ($("remember") && $("remember").checked) {
+    lsSet("pw", pw);
+  } else {
+    lsRemove("pw");
+  }
   $("login").style.display = "none";
   $("app").style.visibility = "visible";
   setConnState("online", "在线");
@@ -1015,21 +1281,64 @@ function enterChat(pw) {
 async function restoreConv(id) {
   try {
     const c = await apiPost("/api/conv/get", { id });
+    if (convId !== id) return; // 防止慢请求覆盖用户已切换的新对话
     if (Array.isArray(c.messages) && c.messages.length) { history = c.messages; setConvId(c.id); render(); }
   } catch {}
 }
 
-$("go").onclick = async () => {
-  const btn = $("go"); if (btn.disabled) return;
-  const pw = $("pw").value.trim();
-  if (!pw) { setMsg("请输入密码"); return; }
-  btn.disabled = true; setMsg("正在验证…");
-  try {
-    if (await connect(pw)) enterChat(pw);
-  } catch (e) {
-    setMsg("连接异常：" + (e && e.message ? e.message : String(e)));
-  } finally { btn.disabled = false; }
-};
+// 统一自动登录与手动登录任务：互斥、支持取消旧任务与代际防覆盖
+let loginGen = 0;
+let activeLoginCtrl = null;
+let activeLoginPw = "";
+let activeLoginPromise = null;
+
+async function runLogin(pw, { auto = false } = {}) {
+  const trimmed = String(pw || "").trim();
+  if (!trimmed) { setMsg("请输入密码"); return false; }
+  if (activeLoginPromise && activeLoginPw === trimmed) {
+    return activeLoginPromise;
+  }
+  if (activeLoginCtrl) {
+    try { activeLoginCtrl.abort(); } catch {}
+  }
+  const myGen = ++loginGen;
+  const ctrl = new AbortController();
+  activeLoginCtrl = ctrl;
+  activeLoginPw = trimmed;
+
+  const btn = $("go");
+  if (btn) btn.disabled = true;
+  setMsg(auto ? "正在自动连接…" : "正在验证…");
+
+  const task = (async () => {
+    try {
+      const ok = await connect(trimmed, {
+        signal: ctrl.signal,
+        onStatus: (txt) => { if (myGen === loginGen) setMsg(txt); },
+      });
+      if (myGen !== loginGen) return false;
+      if (ok) {
+        enterChat(trimmed);
+        return true;
+      }
+      return false;
+    } catch (e) {
+      if (myGen === loginGen) setMsg("连接异常：" + (e && e.message ? e.message : String(e)));
+      return false;
+    } finally {
+      if (myGen === loginGen) {
+        activeLoginCtrl = null;
+        activeLoginPw = "";
+        activeLoginPromise = null;
+        if (btn) btn.disabled = false;
+      }
+    }
+  })();
+  activeLoginPromise = task;
+  return task;
+}
+
+$("go").onclick = () => { runLogin($("pw").value, { auto: false }); };
 $("pw").onkeydown = (e) => { if (e.key === "Enter") $("go").click(); };
 
 // —— 图片全屏 Lightbox ——
@@ -2861,18 +3170,40 @@ async function sendOnce(messages, signal) {
 }
 async function refreshBase() {
   try {
-    const data = await loadLink();
-    if (!data.ct) return false;
-    base = await decryptUrl(data, password);
-    return (await apiLogin(password)) === "ok";
+    const linkBundle = await loadLink();
+    const data = linkBundle.primary;
+    if (!data || !data.ct) return false;
+    let eps = null;
+    try { eps = await decryptEndpoints(data, password); }
+    catch {
+      if (linkBundle.backup && linkBundle.backup.ct) {
+        try { eps = await decryptEndpoints(linkBundle.backup, password); } catch {}
+      }
+    }
+    if (!eps || !eps.length) return false;
+    const res = await apiLoginHedged(eps, password);
+    if (res.ok && res.endpoint) {
+      endpointsCache = eps;
+      base = res.endpoint.url;
+      lsSet("endpointId", res.endpoint.id);
+      return true;
+    }
+    return false;
   } catch { return false; }
 }
+function refreshBaseOnce() {
+  if (!refreshJob) {
+    refreshJob = refreshBase().finally(() => { refreshJob = null; });
+  }
+  return refreshJob;
+}
 
-// 通用流式读取器（支持思考/联网检索实时秒表、主动停止生成、结构化来源回传）
+// 通用流式读取器（支持思考/联网检索实时秒表、主动停止生成、心跳保活与截断标记）
 async function streamIntoBody(reqMessages, bodyEl, startLabel) {
   const ctrl = new AbortController();
   currentAbort = ctrl;
-  const timeoutId = setTimeout(() => ctrl.abort("timeout"), 300000);
+  let timedOut = false;
+  const timeoutId = setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch {} }, 300000);
   const t0 = Date.now();
   let gotFirstText = false;
   let statusLabel = startLabel;
@@ -2887,7 +3218,7 @@ async function streamIntoBody(reqMessages, bodyEl, startLabel) {
   let shown = "", doneContent = null, doneSources = [], stopReason = "";
   try {
     let r;
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
       try {
         r = await sendOnce(reqMessages, ctrl.signal);
         break;
@@ -2895,17 +3226,16 @@ async function streamIntoBody(reqMessages, bodyEl, startLabel) {
         if (ctrl.signal.aborted || (err && err.message === "密码失效")) throw err;
         setConnState("reconnecting", "重连中");
         if (attempt === 1) {
-          statusLabel = "网络波动，正在自动重连…";
+          statusLabel = "网络波动，正在刷新通道重连…";
           renderThinking();
-          await sleep(600);
-        } else if (attempt === 2) {
-          statusLabel = "正在刷新通道重连…";
-          renderThinking();
-          if (!(await refreshBase())) throw err;
+          if (!(await refreshBaseOnce())) throw err;
         } else {
           throw err;
         }
       }
+    }
+    if (!r.body || typeof r.body.getReader !== "function") {
+      throw new Error("当前浏览器不支持流式响应读取，请升级或更换浏览器");
     }
     const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
     while (true) {
@@ -2917,7 +3247,9 @@ async function streamIntoBody(reqMessages, bodyEl, startLabel) {
         const line = buf.slice(0, i); buf = buf.slice(i + 1);
         if (!line) continue;
         let ev; try { ev = JSON.parse(line); } catch { continue; }
-        if (ev.t === "search") {
+        if (ev.t === "ping") {
+          continue; // 服务端长思考心跳，保活连接
+        } else if (ev.t === "search") {
           statusLabel = ev.query ? `🔍 正在联网检索：“${String(ev.query).slice(0, 32)}”…` : "🔍 正在联网检索最新资料…";
           renderThinking();
         } else if (ev.t === "text") {
@@ -2934,21 +3266,25 @@ async function streamIntoBody(reqMessages, bodyEl, startLabel) {
           stopReason = ev.stop_reason || "";
           if (stopReason === "refusal") bodyEl.innerHTML = renderMd(shown || "（这个请求被拒绝了，换个说法试试）");
         } else if (ev.t === "error") {
-          throw new Error(ev.msg);
+          throw new Error(ev.msg || "上游服务返回错误");
         }
       }
     }
     if (!doneContent) {
-      if (shown) return { content: [{ type: "text", text: shown }], sources: doneSources, aborted: false };
+      if (shown) {
+        const partial = shown + "\n\n*（⚠️ 连接中断，以上为已收到的部分内容）*";
+        bodyEl.innerHTML = renderMd(partial);
+        return { content: [{ type: "text", text: partial }], sources: doneSources, aborted: false, incomplete: true };
+      }
       throw new Error("连接中断了，请重发");
     }
     return { content: doneContent, sources: doneSources, aborted: false };
   } catch (err) {
-    if (ctrl.signal.aborted && ctrl.signal.reason !== "timeout") {
+    if (ctrl.signal.aborted && !timedOut) {
       return { content: shown ? [{ type: "text", text: shown + "\n\n*（已手动停止生成）*" }] : null, sources: doneSources, aborted: true };
     }
-    if (ctrl.signal.reason === "timeout" || err.name === "TimeoutError") {
-      throw new Error("上传或生成超时（图片较大），请稍后重试，或压缩后再发");
+    if (timedOut || (err && err.name === "TimeoutError")) {
+      throw new Error("上传或生成超时（图片较大或网络较慢），请稍后重试");
     }
     throw err;
   } finally {
@@ -3096,9 +3432,9 @@ function applyUiTheme(mode) {
   if (btn) btn.textContent = dark ? "☀️" : "🌙";
   const meta = $("metaThemeColor");
   if (meta) meta.setAttribute("content", dark ? "#12151b" : "#f6f5f1");
-  try { localStorage.setItem("wl_ui_theme", dark ? "dark" : "light"); } catch {}
+  lsSet("ui_theme", dark ? "dark" : "light");
 }
-applyUiTheme(localStorage.getItem("wl_ui_theme") || "light");
+applyUiTheme(lsGet("ui_theme", "light", "wl_ui_theme"));
 $("themeBtn").onclick = () => {
   const isDark = document.documentElement.getAttribute("data-theme") === "dark";
   applyUiTheme(isDark ? "light" : "dark");
@@ -3177,11 +3513,11 @@ const DEFAULT_SLASH_CMDS = [
 ];
 let slashCmds = (() => {
   try {
-    const saved = JSON.parse(localStorage.getItem("wl_slash_cmds") || "null");
+    const saved = JSON.parse(lsGet("slash_cmds", "null", "wl_slash_cmds") || "null");
     return Array.isArray(saved) && saved.length ? saved : DEFAULT_SLASH_CMDS.slice();
   } catch { return DEFAULT_SLASH_CMDS.slice(); }
 })();
-function saveSlashCmds() { try { localStorage.setItem("wl_slash_cmds", JSON.stringify(slashCmds)); } catch {} }
+function saveSlashCmds() { lsSet("slash_cmds", JSON.stringify(slashCmds)); }
 let slashOpen = false, slashFiltered = [], slashActiveIdx = 0;
 
 function hideSlashMenu() { slashOpen = false; $("slashMenu").classList.remove("show"); }
@@ -3464,13 +3800,10 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") { closeHtmlArtifact(); $("tocModal").style.display = "none"; $("slashMgrModal").style.display = "none"; }
 });
 
-window.addEventListener("error", (e) => setMsg("页面错误：" + e.message));
 (async () => {
   if (!password) return;
   $("pw").value = password;
-  setMsg("正在自动连接…");
-  try { if (await connect(password)) enterChat(password); else if (!$("msg").textContent) setMsg(""); }
-  catch {}
+  runLogin(password, { auto: true });
 })();
 </script>
 </body>
